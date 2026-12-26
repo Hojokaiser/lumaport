@@ -1107,7 +1107,7 @@ export component OnePage inherits Rectangle {
 
         CornerLink {
             x: 1.4rem;
-            y: root.height - self.height - 1.6rem;
+            y: root.height - self.height - 9.2rem;
             icon: @image-url("icons/info.svg");
             text: "v" + root.version;
             quiet: true;
@@ -1118,12 +1118,23 @@ export component OnePage inherits Rectangle {
 
         // Scan it or click it: the web page's part with the coffee, next to the downloads.
         Rectangle {
-            x: parent.width - self.width - 2rem;
+            x: 2rem;
             y: root.height - self.height - 1.6rem;
             width: corner.preferred-width;
             height: 7rem;
             corner := HorizontalLayout {
                 spacing: 0.4rem;
+                Image {
+                    source: @image-url("icons/qr.svg");
+                    width: 7rem;
+                    height: 7rem;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.open-coffee();
+                        }
+                    }
+                }
                 VerticalLayout {
                     CornerLink {
                         height: 3.5rem;
@@ -1146,23 +1157,12 @@ export component OnePage inherits Rectangle {
                         }
                     }
                 }
-                Image {
-                    source: @image-url("icons/qr.svg");
-                    width: 7rem;
-                    height: 7rem;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.open-coffee();
-                        }
-                    }
-                }
             }
         }
 
         if root.can-fullscreen: Rectangle {
             x: parent.width - self.width - 2rem;
-            y: root.height - self.height - 9.6rem;
+            y: root.height - self.height - 1.6rem;
             width: 4rem;
             height: 4rem;
             border-radius: 0.9rem;
