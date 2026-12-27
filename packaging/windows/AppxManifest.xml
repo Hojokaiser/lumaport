@@ -12,7 +12,7 @@
     <DisplayName>LumaPort</DisplayName>
     <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
-    <Description>Needs UxPlay and Bonjour, which it installs if you agree. Shows the screen of an iPhone, iPad or Mac on this PC.</Description>
+    <Description>Needs UxPlay, which it downloads if you agree. Shows the screen of an iPhone, iPad or Mac on this PC.</Description>
   </Properties>
 
   <Dependencies>

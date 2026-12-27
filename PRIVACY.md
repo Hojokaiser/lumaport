@@ -1,6 +1,6 @@
 # LumaPort privacy policy
 
-Last updated: 26 December 2026
+Last updated: 27 December 2026
 
 LumaPort does not collect, sell or share personal data. It has no accounts, ads, analytics or crash
 reporting, and it sends nothing to the developer.
@@ -12,9 +12,9 @@ your local network. LumaPort does not record them.
 address are announced on your local network.
 
 **Downloads.** Only after you agree: on Linux, your system installs UxPlay and the programs it needs from your
-distribution. On Windows, LumaPort downloads UxPlay from GitHub, and Windows' own installer (winget) gets
-Apple's Bonjour. Like any download, this shows those services your network address. LumaPort makes no other
-internet connections by itself.
+distribution. On Windows, LumaPort or its PortableApps.com installer downloads UxPlay from GitHub.
+Like any download, this shows those services your network address. Under Components on Windows, "Look for updates"
+asks GitHub for the newest versions, only when you choose it. LumaPort makes no other internet connections by itself.
 
 **What stays on your PC.** LumaPort saves its settings, UxPlay's key and the devices that used a PIN.
 Deleting LumaPort's settings folder removes them.

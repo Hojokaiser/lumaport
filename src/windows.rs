@@ -1,13 +1,14 @@
 //! What is different on Windows: where UxPlay comes from, and how its process is tied to ours.
 //!
 //! UxPlay's own project offers no Windows program. After a yes, LumaPort downloads a build of it
-//! made by someone else, straight from their page, and checks that it is exactly the known file.
+//! made by someone else, straight from their page, and checks that the file is the one they made.
 
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use crate::parts::{self, Latest, FOLDER, TAG_FILE};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry2, MIB_IF_ROW2};
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCryptHash, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
@@ -16,18 +17,15 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
-const URL: &str = "https://github.com/mbologna/uxplay-windows/releases/download/v1.0.3%2Bup1.73.7/uxplay-windows.zip";
-const SHA256: &str = "4ad8d1d772687fcd0cbf0c5ebd0ee04fe7d9f09666545b185750413c440e3e55";
-/// The folder it is unpacked to; a new version gets a new one. Also in packaging/windows/portable/installer.ini.
-const FOLDER: &str = "uxplay-1.73.7";
-
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The license texts travel inside the .exe; Info names the file they are written to.
 pub fn write_licenses(dir: &Path) -> std::io::Result<()> {
     let text = concat!(
-        "LumaPort is free software under the GNU GPL, version 3 or later. No warranty.\n",
+        "LumaPort is free software under the GNU GPL, version 3 with credit terms. No warranty.\n",
         "Its source code: https://github.com/Hojokaiser/lumaport\n\n",
+        include_str!("../NOTICE"),
+        "\n\n",
         include_str!("../LICENSE"),
         "\n\n==============================================================================\n\n",
         include_str!("../packaging/windows/THIRD-PARTY.txt"),
@@ -45,6 +43,24 @@ pub fn write_licenses(dir: &Path) -> std::io::Result<()> {
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// UxPlay and the tools beside it. They use only their own GStreamer, also if the PC has another
+/// one, and the PortableApps.com version keeps whatever they write inside its Data folder.
+pub fn receiver(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = command(program);
+    for name in ["GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SCANNER", "GST_REGISTRY"] {
+        cmd.env_remove(name).env_remove(format!("{name}_1_0"));
+    }
+    if crate::config::portable().is_some() {
+        if let Ok(dir) = crate::config::dir() {
+            for name in ["HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+                cmd.env(name, &dir);
+            }
+            cmd.env("GST_REGISTRY", dir.join("gstreamer-registry.bin"));
+        }
+    }
     cmd
 }
 
@@ -68,73 +84,145 @@ pub fn uxplay(program: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Bonjour, Apple's service that lets devices find this PC. UxPlay needs it.
-pub fn has_bonjour() -> bool {
-    system32("dnssd.dll").is_file()
+/// UxPlay announces this PC through a dnssd.dll. Bonjour's is used if somebody installed it;
+/// otherwise ours goes beside uxplay.exe, which uses what Windows has built in (packaging/windows/dnssd).
+/// The PortableApps.com version always uses ours: it depends on nothing that is installed.
+/// False only if it couldn't be written.
+pub fn can_be_found() -> bool {
+    let Some(bin) = uxplay("uxplay").and_then(|p| p.parent().map(Path::to_owned)) else { return true };
+    let ours = bin.join("dnssd.dll");
+    if crate::config::portable().is_none() && system32("dnssd.dll").is_file() {
+        // Beside uxplay.exe it would be found first.
+        let _ = std::fs::remove_file(&ours);
+        return true;
+    }
+    let dll: &[u8] = include_bytes!(env!("LUMAPORT_DNSSD"));
+    std::fs::read(&ours).is_ok_and(|old| old == dll) || std::fs::write(&ours, dll).is_ok()
 }
 
 pub fn can_install() -> bool {
     cfg!(target_arch = "x86_64") && system32("curl.exe").is_file() && system32("tar.exe").is_file()
 }
 
-/// Downloads what is missing. Only called after a yes.
+/// The first installation: the package LumaPort was made for. Only called after a yes.
 pub fn install() -> Result<(), String> {
-    if uxplay("uxplay").is_none() {
-        let dir = programs().map_err(|e| format!("{e:#}"))?;
-        let zip = dir.join("uxplay-download.zip");
-        let new = dir.join("uxplay-new");
-        let done = download(&zip).and_then(|()| unpack(&zip, &new, &dir.join(FOLDER)));
-        let _ = std::fs::remove_file(&zip);
-        let _ = std::fs::remove_dir_all(&new);
-        done?;
+    if uxplay("uxplay").is_some() {
+        return Ok(());
     }
-    if !has_bonjour() {
-        // Windows asks for permission itself.
-        let status = command("winget")
-            .args(["install", "--id", "Apple.Bonjour", "--exact", "--source", "winget"])
-            .args(["--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if !has_bonjour() {
-            return Err(match status {
-                Err(_) => "Windows' App Installer (winget) is missing, so Bonjour couldn't be installed".into(),
-                Ok(_) => "Bonjour wasn't installed".into(),
-            });
-        }
-    }
-    Ok(())
+    fetch(parts::TESTED, parts::SHA256)?;
+    if finish_update() { Ok(()) } else { Err("the folder for UxPlay couldn't be written".into()) }
 }
 
-fn download(zip: &Path) -> Result<(), String> {
-    let status = command(system32("curl.exe"))
-        .args(["--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "20", "--output"])
-        .arg(zip)
-        .arg(URL)
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|e| e.to_string())?;
+/// Gets a package ready beside the one in use, which goes on working until `finish_update`.
+pub fn update(tag: &str) -> Result<(), String> {
+    if tag == parts::TESTED {
+        return fetch(tag, parts::SHA256);
+    }
+    let sum = text(&["--location", &format!("{}.sha256", parts::zip_url(tag))])?;
+    fetch(tag, &parts::checksum(&sum).ok_or("the page has no checksum for it")?)
+}
+
+/// The newest versions, from their pages.
+pub fn latest() -> Result<Latest, String> {
+    let newest = |source: &str| {
+        let to = text(&["--output", "NUL", "--write-out", "%{redirect_url}", &format!("{source}/releases/latest")])?;
+        parts::tag_in(&to, source).ok_or_else(|| "the answer wasn't the expected one".to_owned())
+    };
+    Ok(Latest { uxplay: newest(parts::SOURCE)?, lumaport: newest(parts::LUMAPORT)? })
+}
+
+/// Which package is in use, and what is in it.
+pub fn package() -> (Option<String>, Vec<(&'static str, String)>) {
+    let Ok(dir) = programs().map(|p| p.join(FOLDER)) else { return Default::default() };
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    (read(TAG_FILE).map(|t| t.trim().to_owned()), read("VERSIONS.txt").map(|t| parts::contents(&t)).unwrap_or_default())
+}
+
+fn curl() -> Command {
+    let mut cmd = command(system32("curl.exe"));
+    // -q: without the user's own curl settings.
+    cmd.args(["-q", "--fail", "--silent", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "--connect-timeout", "20"]);
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn text(args: &[&str]) -> Result<String, String> {
+    let out = curl().args(["--max-time", "40"]).args(args).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("the page didn't answer; is the PC online?".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Downloads, checks, unpacks and tries out a package. The tag file is written last, so a
+/// package that is only half there is never used.
+fn fetch(tag: &str, sum: &str) -> Result<(), String> {
+    let dir = programs().map_err(|e| format!("{e:#}"))?;
+    let zip = dir.join("uxplay-download.zip");
+    let new = dir.join("uxplay-new");
+    let done = download(tag, sum, &zip).and_then(|()| unpack(&zip, &new)).and_then(|()| {
+        let program = new.join("bin").join("uxplay.exe");
+        crate::uxplay::version(&program).ok_or("the new UxPlay doesn't start on this PC")?;
+        std::fs::write(new.join(TAG_FILE), tag).map_err(|e| e.to_string())
+    });
+    let _ = std::fs::remove_file(&zip);
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&new);
+    }
+    done
+}
+
+fn download(tag: &str, sum: &str, zip: &Path) -> Result<(), String> {
+    let status = curl().args(["--location", "--output"]).arg(zip).arg(parts::zip_url(tag)).status().map_err(|e| e.to_string())?;
     if !status.success() {
         return Err("the download failed; is the PC online?".into());
     }
     let data = std::fs::read(zip).map_err(|e| e.to_string())?;
-    if sha256(&data).as_deref() != Some(SHA256) {
+    if sha256(&data).as_deref() != Some(sum) {
         return Err("the downloaded file isn't the expected one, so it was deleted".into());
     }
     Ok(())
 }
 
-/// Unpacks beside the final place, so a half unpacked UxPlay is never used.
-fn unpack(zip: &Path, new: &Path, to: &Path) -> Result<(), String> {
+fn unpack(zip: &Path, new: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(new);
     std::fs::create_dir_all(new).map_err(|e| e.to_string())?;
     let status = command(system32("tar.exe")).arg("-xf").arg(zip).arg("-C").arg(new).stdin(Stdio::null()).status().map_err(|e| e.to_string())?;
     if !status.success() || !new.join("bin").join("uxplay.exe").is_file() {
         return Err("the download couldn't be unpacked".into());
     }
-    let _ = std::fs::remove_dir_all(to);
-    std::fs::rename(new, to).map_err(|e| e.to_string())
+    Ok(())
+}
+
+/// Puts a package that is ready in the place of the old one; UxPlay must not be running.
+/// True if there was one. If it doesn't work, the old one stays.
+pub fn finish_update() -> bool {
+    let Ok(dir) = programs() else { return false };
+    let (now, new, old) = (dir.join(FOLDER), dir.join("uxplay-new"), dir.join("uxplay-old"));
+    if !new.join(TAG_FILE).is_file() {
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    // A virus scanner may still hold a file for a moment.
+    let rename = |from: &Path, to: &Path| {
+        (0..10).any(|i| {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            std::fs::rename(from, to).is_ok()
+        })
+    };
+    if now.exists() && !rename(&now, &old) {
+        return false;
+    }
+    if !rename(&new, &now) {
+        let _ = std::fs::rename(&old, &now);
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    // Where LumaPort kept it until December 2026.
+    let _ = std::fs::remove_dir_all(dir.join("uxplay-1.73.7"));
+    true
 }
 
 fn sha256(data: &[u8]) -> Option<String> {

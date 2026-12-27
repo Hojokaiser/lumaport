@@ -4,7 +4,7 @@ description = "LumaPortPortable.exe: starts LumaPort from its PortableApps.com f
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
-license = "GPL-3.0-or-later"
+license = "GPL-3.0-only"
 
 [[bin]]
 name = "LumaPortPortable"

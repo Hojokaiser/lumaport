@@ -10,6 +10,26 @@ import { OnePage } from "page.slint";
 
 export { SettingRow, OptionItem, StepItem }
 
+// What a changed copy shows instead of the app.
+export component ChangedCopy inherits Window {
+    title: "LumaPort";
+    preferred-width: 720px;
+    preferred-height: 400px;
+    background: Theme.bg;
+    default-font-family: "Inter";
+    in property <string> why;
+    in property <string> real;
+    VerticalLayout {
+        alignment: center;
+        padding: 48px;
+        spacing: 16px;
+        Text { text: "This copy was changed"; color: Theme.fg; font-size: 28px; font-weight: 800; }
+        Text { text: root.why; color: Theme.muted; font-size: 16px; wrap: word-wrap; }
+        Text { text: "The real app is free, for everyone:"; color: Theme.muted; font-size: 16px; }
+        Text { text: root.real; color: Theme.fg; font-size: 18px; font-weight: 600; }
+    }
+}
+
 // LumaCast's one page, for LumaPort. Sizes are in rem, and 1rem tracks the window size.
 export component AppWindow inherits Window {
     title: "LumaPort";
@@ -31,6 +51,9 @@ export component AppWindow inherits Window {
     in property <bool> status-error;
     in property <[string]> chips;
     in property <string> corner-text;
+    in property <string> credit;
+    in property <string> maker;
+    in property <image> qr;
     in property <string> error-text;
     in property <string> fix-text;
     in property <string> page-pin;
@@ -54,6 +77,12 @@ export component AppWindow inherits Window {
     in property <bool> asking;
     in property <bool> agree-focused;
     in property <[SettingRow]> terms;
+    in property <bool> components-open;
+    in property <[SettingRow]> parts;
+    in property <string> part-status;
+    in property <bool> can-look;
+    in property <bool> look-focused;
+    in property <bool> close-focused;
 
     // "up" "down" "left" "right" "enter" "back" "fullscreen"
     callback key(string);
@@ -62,10 +91,14 @@ export component AppWindow inherits Window {
     callback rename();
     callback toggle-details();
     callback show-about(bool);
+    callback show-components(bool);
+    callback look-for-updates();
+    callback part-clicked(int);
     callback disconnect();
     callback fix();
     callback open-sister();
     callback open-coffee();
+    callback open-thanks();
     callback open-download();
     callback answer(bool);
     callback row-clicked(int);
@@ -135,6 +168,15 @@ export component AppWindow inherits Window {
             asking: root.asking;
             agree-focused: root.agree-focused;
             terms: root.terms;
+            components-open: root.components-open;
+            parts: root.parts;
+            part-status: root.part-status;
+            can-look: root.can-look;
+            look-focused: root.look-focused;
+            close-focused: root.close-focused;
+            show-components(open) => { root.show-components(open); }
+            look-for-updates => { root.look-for-updates(); }
+            part-clicked(i) => { root.part-clicked(i); }
             can-fullscreen: true;
             rename => { root.rename(); }
             name-accepted(t) => { root.name-accepted(t); }
@@ -146,6 +188,10 @@ export component AppWindow inherits Window {
             fix => { root.fix(); }
             open-sister => { root.open-sister(); }
             open-coffee => { root.open-coffee(); }
+            open-thanks => { root.open-thanks(); }
+            credit: root.credit;
+            maker: root.maker;
+            qr: root.qr;
             open-download => { root.open-download(); }
             answer(agree) => { root.answer(agree); }
             row-clicked(i) => { root.row-clicked(i); }

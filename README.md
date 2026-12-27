@@ -11,8 +11,6 @@ Android phone or Windows PC? That's what [LumaCast](https://github.com/Hojokaise
 
 ![LumaPort's window: the name to choose on your iPhone or Mac, and how to connect](docs/lumaport.png)
 
-LumaPort is free. If it's useful to you, you can [buy me a coffee](https://paypal.me/hojokaiser).
-
 ## Install
 
 For 64-bit PCs. Download one of these from [Releases](https://github.com/Hojokaiser/lumaport/releases/latest); no commands needed:
@@ -23,7 +21,7 @@ For 64-bit PCs. Download one of these from [Releases](https://github.com/Hojokai
 **Windows 10 and 11: test version.** It has not run on a real Windows PC yet; please report how it goes.
 
 - **`-windows-setup.exe`**: the normal installation, for your user only. Adds LumaPort to the Start menu; remove it in Windows' settings.
-- **`LumaPortPortable_….paf.exe`**: in [PortableApps.com](https://portableapps.com) format. Keeps its settings and UxPlay in its own folder. Apple's Bonjour, which UxPlay needs, is still installed in Windows.
+- **`LumaPortPortable_….paf.exe`**: in [PortableApps.com](https://portableapps.com) format. Keeps its settings and UxPlay in its own folder, and installs nothing in Windows itself. Tick UxPlay in its installer to download it right away.
 
 The files are not signed, so Windows may warn: **More info › Run anyway**. If the firewall asks about `uxplay.exe`, allow it on private networks.
 
@@ -48,7 +46,13 @@ you're allowed to use these programs where you live. They come without warranty;
 and accept no liability for them.
 
 On Windows, LumaPort downloads [this build of UxPlay](https://github.com/mbologna/uxplay-windows), made by someone else, with
-GStreamer and FFmpeg inside (GPL 3 or later), and Windows' own installer (winget) gets Apple's Bonjour. About 80 MB.
+GStreamer and FFmpeg inside (GPL 3 or later). About 80 MB. Apple's Bonjour isn't needed: LumaPort brings a small DLL that
+lets UxPlay use the discovery built into Windows 10 and 11.
+
+**Components** (bottom left) lists the parts with their versions and where they come from. On Windows, "Look for updates"
+asks the makers' pages, and "Update" gets the new UxPlay package straight from its maker, checked against the checksum
+published there. If something goes wrong, the old one stays, and one click brings back the version LumaPort was made for. On Linux, your
+system updates UxPlay.
 
 On Linux, the automatic installation works on Debian, Ubuntu, Fedora and their relatives. Arch, openSUSE and read-only systems
 (Silverblue, Bazzite, ...) don't offer UxPlay that way; install it yourself there, and LumaPort finds it.
@@ -89,9 +93,20 @@ First version. It starts and sets up UxPlay correctly, but **it has not been tes
 Reports are welcome in [Issues](https://github.com/Hojokaiser/lumaport/issues).
 The messages it reads are those of UxPlay 1.73.
 
+## The sealed credit
+
+`credit/credit.txt` holds the "Made with" line, the web page, the QR code and the coffee link. Its first line is a seal
+(RSA-4096 with SHA-512) that only the maker's private key can make; `credit/credit.key` is the public half. The app checks it
+when it starts, on Linux, Windows and Android, and a copy whose file was changed says so instead of starting. The file comes
+with the source, so compiling needs no key: leave `credit/credit.txt` as it is. `credit/seal.py check` tells whether a copy is
+the maker's own.
+
 ## License
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). The Inter font has its [own license](ui/fonts/LICENSE-Inter.txt).
+Free and open source for everyone, also for paid work. You may use, change, compile and share it under the
+[GPL-3](LICENSE); whoever passes it on must give the source code too and keep the credit, see [NOTICE](NOTICE). The Inter font has its [own license](ui/fonts/LICENSE-Inter.txt).
 The interface is made with [Slint](https://slint.dev) and is based on LumaCast's (MIT OR Apache-2.0).
 
 AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc. LumaPort is not affiliated with or endorsed by Apple.
+
+LumaPort is free. If you'd like to say thanks: [a coffee](https://paypal.me/hojokaiser).

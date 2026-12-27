@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::config::{clean_name, Config, Output, Resolution, TextSize};
+use crate::parts;
 use crate::system::Checks;
 use crate::uxplay::Event;
 
@@ -29,6 +30,7 @@ pub enum Focus {
     Sister,
     Coffee,
     Download,
+    Components,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +43,7 @@ pub enum Key {
     Back,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Save,
     /// Start UxPlay again (also ends a beam).
@@ -53,10 +55,48 @@ pub enum Effect {
     SetFullscreen(bool),
     /// Open LumaCast.
     OpenSister,
-    /// Open the web page where one can buy the maker a coffee.
+    /// Open the coffee link.
     OpenCoffee,
+    /// Open the web page's part with the coffee, as the QR code does.
+    OpenThanks,
     /// Open the web page's downloads.
     OpenDownload,
+    /// Ask the makers' pages for newer versions.
+    LookForUpdates,
+    /// Get this package of UxPlay.
+    Update(String),
+}
+
+/// What is known about newer versions. Nothing is asked before somebody wants to know.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Updates {
+    Unknown,
+    Checking,
+    Known(parts::Latest),
+    /// Getting this package.
+    Loading(String),
+}
+
+/// What a button on the Components page does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartAction {
+    OpenDownload,
+    Install,
+    Update(String),
+}
+
+/// What can be chosen on the Components page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    LookForUpdates,
+    Row(usize),
+    Close,
+}
+
+/// A line of the Components page, with its button.
+pub struct Part {
+    pub row: Row,
+    pub button: Option<(String, PartAction)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +167,11 @@ pub struct UiState {
     pub row: usize,
     pub editing: bool,
     pub about: bool,
+    /// The Components page is open, and which of its buttons the keys are on.
+    pub components: bool,
+    pub target: usize,
+    pub updates: Updates,
+    pub part_note: String,
     /// The page that asks before anything is downloaded is open.
     pub asking: bool,
     /// On that page the remote or keyboard is on "Agree".
@@ -157,6 +202,10 @@ impl UiState {
             row: 0,
             editing: false,
             about: false,
+            components: false,
+            target: 0,
+            updates: Updates::Unknown,
+            part_note: String::new(),
             asking: false,
             agree_focused: false,
             asked: false,
@@ -236,6 +285,7 @@ impl UiState {
         self.restart_due |= old.is_some_and(|old| self.cfg.needs_restart(&old));
         self.editing = false;
         self.about = false;
+        self.components = false;
         self.notice.clear();
         self.screen = to;
         if changed {
@@ -335,30 +385,7 @@ impl UiState {
             "LumaPort is only the window. These programs do the rest. They are not part of LumaPort; if you agree, your system installs them and asks for your password."
         };
         let mut rows = vec![Row::note(intro)];
-        rows.extend(self.legal_rows());
-        rows
-    }
-
-    /// The other programs, their licenses and what to know about them; also under Info.
-    fn legal_rows(&self) -> Vec<Row> {
-        let mut rows = if on_windows() {
-            vec![
-                Row::kv("UxPlay", "Receives. GPL 3 or later; parts LGPL 2.1 or later, MIT. Windows build by a third party: github.com/mbologna/uxplay-windows"),
-                Row::kv("GStreamer", "Plays. LGPL 2 or later; some plugins GPL 2 or later, MIT, MPL 1.1."),
-                Row::kv("FFmpeg", "Decodes. GPL 3 or later."),
-                Row::kv("Libraries", "libplist: LGPL 2.1 or later. OpenSSL: Apache 2.0. Others under their own licenses."),
-                Row::kv("Bonjour", "Finds this PC. By Apple, not open source; agreeing accepts Apple's license: apple.com/legal/sla"),
-            ]
-        } else {
-            vec![
-                Row::kv("UxPlay", "Receives. GPL 3 or later; parts LGPL 2.1 or later, MIT."),
-                Row::kv("GStreamer", "Plays. LGPL 2 or later; some plugins GPL 2 or later, MIT, MPL 1.1."),
-                Row::kv("FFmpeg", "Decodes. LGPL 2.1 or later; mostly built as GPL 2 or later."),
-                Row::kv("Libraries", "libplist: LGPL 2.1 or later. Avahi: LGPL 2 or later. OpenSSL: Apache 2.0. Others under their own licenses."),
-            ]
-        };
-        rows.push(Row::kv("Good to know", "UxPlay's FairPlay code was reverse engineered, without Apple's approval. In 2004 Apple had a different program, PlayFair, taken offline; that was about iTunes music. Video and sound formats may be patented in your country or region."));
-        rows.push(Row::kv("Your responsibility", "Laws differ by country and region. Please check that you're allowed to use these programs where you live. They come without warranty, and the makers of LumaPort accept no liability for them."));
+        rows.extend(legal_rows(on_windows()));
         rows
     }
 
@@ -409,8 +436,8 @@ impl UiState {
             Row::kv(
                 "Can be found",
                 match (on_windows(), c.avahi) {
-                    (true, true) => "Bonjour is installed and announces this PC",
-                    (true, false) => "Bonjour isn't installed",
+                    (true, true) => "Windows announces this PC",
+                    (true, false) => "LumaPort's dnssd.dll couldn't be written beside UxPlay",
                     (false, true) => "Avahi is running and announces this PC",
                     (false, false) => "Avahi isn't running: start avahi-daemon",
                 },
@@ -427,16 +454,16 @@ impl UiState {
             Row::kv(
                 "License",
                 if crate::config::portable().is_some() {
-                    r"GNU GPL version 3 or later. No warranty. All license texts: Data\settings\licenses.txt in the LumaPortPortable folder"
+                    r"GNU GPL version 3 with credit terms. No warranty. All license texts: Data\settings\licenses.txt in the LumaPortPortable folder"
                 } else if on_windows() {
-                    r"GNU GPL version 3 or later. No warranty. All license texts: %LOCALAPPDATA%\LumaPort\licenses.txt"
+                    r"GNU GPL version 3 with credit terms. No warranty. All license texts: %LOCALAPPDATA%\LumaPort\licenses.txt"
                 } else {
-                    "GNU GPL version 3 or later. No warranty."
+                    "GNU GPL version 3 with credit terms. No warranty."
                 },
             ),
             Row::kv("Trademarks", "Compatible with AirPlay. AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc. LumaPort is not affiliated with or endorsed by Apple."),
         ];
-        rows.extend(self.legal_rows());
+        rows.extend(legal_rows(on_windows()));
         rows
     }
 
@@ -532,6 +559,149 @@ impl UiState {
         self.row = index;
     }
 
+    // ------------------------------------------------------------ components
+
+    pub fn show_components(&mut self, open: bool) -> Vec<Effect> {
+        self.components = open;
+        self.target = 0;
+        self.part_note.clear();
+        vec![]
+    }
+
+    pub fn parts(&self, version: &str) -> Vec<Part> {
+        let c = self.checks.as_ref();
+        let known = match &self.updates {
+            Updates::Known(latest) => Some(latest),
+            _ => None,
+        };
+        let part = |label, version: String, from: &str, button| Part { row: Row { hint: from.into(), ..Row::kv(label, version) }, button };
+        let new_lumaport = known.filter(|l| parts::newer_lumaport(&l.lumaport, version));
+        let mut parts = vec![part(
+            "LumaPort",
+            match new_lumaport {
+                Some(l) => format!("{version} · new: {}", l.lumaport.trim_start_matches('v')),
+                None => version.into(),
+            },
+            "github.com/Hojokaiser/lumaport",
+            (new_lumaport.is_some() || !on_windows()).then(|| ("Open downloads".into(), PartAction::OpenDownload)),
+        )];
+        let installed = c.and_then(|c| c.uxplay.clone());
+        if !on_windows() {
+            let state = match installed.as_deref() {
+                Some("") => "Installed".into(),
+                Some(v) => v.into(),
+                None => "Not installed".into(),
+            };
+            parts.push(part("UxPlay", state, "Your Linux system installs and updates it", None));
+            parts.push(part("GStreamer, FFmpeg", "With your system".into(), "Your Linux system installs and updates them", None));
+            return parts;
+        }
+        let tag = c.and_then(|c| c.package.as_deref());
+        let new = known.filter(|l| parts::newer_package(&l.uxplay, tag));
+        let busy = matches!(self.updates, Updates::Loading(_)) || self.receiver == Receiver::Installing;
+        let button = match (&installed, new) {
+            _ if busy => None,
+            (None, _) if self.can_install() => Some(("Download".into(), PartAction::Install)),
+            (None, _) => None,
+            (_, Some(l)) => Some(("Update".into(), PartAction::Update(l.uxplay.clone()))),
+            _ if tag.is_some_and(|t| t != parts::TESTED) => {
+                Some((format!("Back to {}", parts::describe(parts::TESTED).split(',').next().unwrap_or_default()), PartAction::Update(parts::TESTED.into())))
+            }
+            _ => None,
+        };
+        let state = match (&installed, tag) {
+            (None, _) => "Not installed".into(),
+            (Some(_), Some(tag)) => parts::describe(tag),
+            (Some(v), None) => v.clone(),
+        };
+        let state = match new {
+            Some(l) if installed.is_some() => format!("{state} · new: {}", parts::describe(&l.uxplay)),
+            _ => state,
+        };
+        parts.push(part("UxPlay", state, "github.com/mbologna/uxplay-windows", button));
+        for (label, version) in c.map(|c| c.contents.as_slice()).unwrap_or_default() {
+            parts.push(part(label, version.clone(), "Comes with UxPlay and is updated with it", None));
+        }
+        parts.push(part("Being found", "Built into Windows".into(), "LumaPort's own dnssd.dll lets UxPlay use it", None));
+        parts
+    }
+
+    /// Whether the page can look for updates now.
+    pub fn can_look(&self) -> bool {
+        on_windows() && !matches!(self.updates, Updates::Checking | Updates::Loading(_))
+    }
+
+    pub fn part_status(&self) -> String {
+        match &self.updates {
+            Updates::Checking => "Looking for updates…".into(),
+            Updates::Loading(tag) => format!("Downloading UxPlay {} (about 80 MB). You can go on using LumaPort.", parts::describe(tag)),
+            _ => self.part_note.clone(),
+        }
+    }
+
+    pub fn targets(&self, version: &str) -> Vec<Target> {
+        let rows = self.parts(version).into_iter().enumerate().filter(|(_, p)| p.button.is_some()).map(|(i, _)| Target::Row(i));
+        self.can_look().then_some(Target::LookForUpdates).into_iter().chain(rows).chain([Target::Close]).collect()
+    }
+
+    pub fn choose(&mut self, target: Target, version: &str) -> Vec<Effect> {
+        match target {
+            Target::Close => return self.show_components(false),
+            Target::LookForUpdates if self.can_look() => {
+                self.updates = Updates::Checking;
+                self.part_note.clear();
+                return vec![Effect::LookForUpdates];
+            }
+            Target::LookForUpdates => {}
+            Target::Row(i) => match self.parts(version).into_iter().nth(i).and_then(|p| p.button) {
+                Some((_, PartAction::OpenDownload)) => return vec![Effect::OpenDownload],
+                Some((_, PartAction::Install)) => {
+                    self.components = false;
+                    self.ask();
+                }
+                Some((_, PartAction::Update(tag))) => {
+                    self.updates = Updates::Loading(tag.clone());
+                    self.part_note.clear();
+                    return vec![Effect::Update(tag)];
+                }
+                None => {}
+            },
+        }
+        vec![]
+    }
+
+    pub fn looked(&mut self, result: Result<parts::Latest, String>, version: &str) {
+        match result {
+            Ok(latest) => {
+                let tag = self.checks.as_ref().and_then(|c| c.package.as_deref());
+                let new = parts::newer_package(&latest.uxplay, tag) || parts::newer_lumaport(&latest.lumaport, version);
+                self.part_note = if new { "" } else { "Everything is up to date." }.into();
+                self.updates = Updates::Known(latest);
+            }
+            Err(e) => {
+                self.part_note = format!("Couldn't look for updates: {e}");
+                self.updates = Updates::Unknown;
+            }
+        }
+        self.target = 0;
+    }
+
+    /// The new package is ready; it is used from UxPlay's next start on. A running beam isn't ended.
+    pub fn updated(&mut self, result: Result<(), String>) -> Vec<Effect> {
+        self.updates = Updates::Unknown;
+        self.target = 0;
+        let beaming = matches!(self.screen, Screen::Connecting | Screen::Beaming);
+        match result {
+            Err(e) => self.part_note = format!("Not updated, the old version stays: {e}"),
+            Ok(()) if beaming => self.restart_due = true,
+            Ok(()) => {
+                self.part_note = "The new UxPlay is ready and starts now.".into();
+                return vec![Effect::Restart];
+            }
+        }
+        vec![]
+    }
+
     // ------------------------------------------------------------ name
 
     pub fn rename(&mut self) -> Vec<Effect> {
@@ -570,7 +740,18 @@ impl UiState {
 
     // ------------------------------------------------------------ keys
 
-    pub fn key(&mut self, key: Key) -> Vec<Effect> {
+    pub fn key(&mut self, key: Key, version: &str) -> Vec<Effect> {
+        if self.components && !self.asking {
+            let targets = self.targets(version);
+            self.target = self.target.min(targets.len() - 1);
+            match key {
+                Key::Up | Key::Left => self.target = self.target.saturating_sub(1),
+                Key::Down | Key::Right => self.target = (self.target + 1).min(targets.len() - 1),
+                Key::Enter => return self.choose(targets[self.target], version),
+                Key::Back => return self.show_components(false),
+            }
+            return vec![];
+        }
         if self.asking {
             match key {
                 Key::Left | Key::Right => self.agree_focused = !self.agree_focused,
@@ -602,6 +783,7 @@ impl UiState {
     fn page_key(&mut self, key: Key) -> Vec<Effect> {
         let fix = !self.fix_text().is_empty();
         match (key, self.focus) {
+            (Key::Up, Focus::Components) => self.focus = Focus::Download,
             (Key::Up, Focus::Download) => self.focus = Focus::Coffee,
             (Key::Up, Focus::Coffee) => self.focus = Focus::Sister,
             (Key::Up, Focus::Sister) if fix => self.focus = Focus::Fix,
@@ -612,6 +794,7 @@ impl UiState {
             (Key::Down, Focus::Name | Focus::Fix) => self.focus = Focus::Sister,
             (Key::Down, Focus::Sister) => self.focus = Focus::Coffee,
             (Key::Down, Focus::Coffee) => self.focus = Focus::Download,
+            (Key::Down, Focus::Download) => self.focus = Focus::Components,
             (Key::Right, Focus::Panel) => return self.open_settings(),
             (Key::Right, _) => self.focus = Focus::Panel,
             (Key::Left, Focus::Panel) => self.focus = Focus::Name,
@@ -622,6 +805,7 @@ impl UiState {
             (Key::Enter, Focus::Sister) => return vec![Effect::OpenSister],
             (Key::Enter, Focus::Coffee) => return vec![Effect::OpenCoffee],
             (Key::Enter, Focus::Download) => return vec![Effect::OpenDownload],
+            (Key::Enter, Focus::Components) => return self.show_components(true),
             (Key::Back, _) if self.cfg.window_fullscreen => {
                 self.cfg.window_fullscreen = false;
                 return vec![Effect::Save, Effect::SetFullscreen(false)];
@@ -648,6 +832,28 @@ impl UiState {
         }
         vec![]
     }
+}
+
+/// The other programs, their licenses and what to know about them; also under Info.
+fn legal_rows(windows: bool) -> Vec<Row> {
+    let mut rows = if windows {
+        vec![
+            Row::kv("UxPlay", "Receives. GPL 3 or later; parts LGPL 2.1 or later, MIT. Windows build by a third party: github.com/mbologna/uxplay-windows"),
+            Row::kv("GStreamer", "Plays. LGPL 2 or later; some plugins GPL 2 or later, MIT, MPL 1.1."),
+            Row::kv("FFmpeg", "Decodes. GPL 3 or later."),
+            Row::kv("Libraries", "libplist: LGPL 2.1 or later. OpenSSL: Apache 2.0. Others under their own licenses."),
+        ]
+    } else {
+        vec![
+            Row::kv("UxPlay", "Receives. GPL 3 or later; parts LGPL 2.1 or later, MIT."),
+            Row::kv("GStreamer", "Plays. LGPL 2 or later; some plugins GPL 2 or later, MIT, MPL 1.1."),
+            Row::kv("FFmpeg", "Decodes. LGPL 2.1 or later; mostly built as GPL 2 or later."),
+            Row::kv("Libraries", "libplist: LGPL 2.1 or later. Avahi: LGPL 2 or later. OpenSSL: Apache 2.0. Others under their own licenses."),
+        ]
+    };
+    rows.push(Row::kv("Good to know", "UxPlay's FairPlay code was reverse engineered, without Apple's approval. In 2004 Apple had a different program, PlayFair, taken offline; that was about iTunes music. Video and sound formats may be patented in your country or region."));
+    rows.push(Row::kv("Your responsibility", "Laws differ by country and region. Please check that you're allowed to use these programs where you live. They come without warranty, and the makers of LumaPort accept no liability for them."));
+    rows
 }
 
 #[cfg(test)]
@@ -687,7 +893,7 @@ mod tests {
         s.checks = Some(Checks { can_install: true, ..Checks::default() });
         s.missing();
         assert!(s.asking);
-        assert!(s.key(Key::Enter).is_empty(), "Enter alone must not agree");
+        assert!(s.key(Key::Enter, "2026.1.1.1.1").is_empty(), "Enter alone must not agree");
         assert!(!s.asking);
         s.missing();
         assert!(!s.asking, "asks by itself only once");
@@ -696,8 +902,8 @@ mod tests {
         assert!(s.answer(false).is_empty());
         assert_eq!(s.receiver, Receiver::Missing);
         s.fix();
-        s.key(Key::Right);
-        assert_eq!(s.key(Key::Enter), [Effect::Install]);
+        s.key(Key::Right, "2026.1.1.1.1");
+        assert_eq!(s.key(Key::Enter, "2026.1.1.1.1"), [Effect::Install]);
         assert_eq!(s.receiver, Receiver::Installing);
         assert!(s.answer(true).is_empty(), "a second click does nothing");
     }
@@ -706,8 +912,8 @@ mod tests {
     fn settings_apply_when_the_panel_closes() {
         let mut s = ready();
         s.open_settings();
-        s.key(Key::Enter); // PIN
-        assert_eq!(s.key(Key::Back), [Effect::Save, Effect::Restart]);
+        s.key(Key::Enter, "2026.1.1.1.1"); // PIN
+        assert_eq!(s.key(Key::Back, "2026.1.1.1.1"), [Effect::Save, Effect::Restart]);
         assert!(s.cfg.pin);
         s.open_settings();
         assert!(s.close_settings().is_empty());
@@ -732,13 +938,13 @@ mod tests {
         s.open_settings();
         let mut seen = vec![s.row];
         for _ in 0..20 {
-            s.key(Key::Down);
+            s.key(Key::Down, "2026.1.1.1.1");
             if !seen.contains(&s.row) {
                 seen.push(s.row);
             }
         }
         assert_eq!(seen.len(), s.rows().iter().filter(|r| r.id != RowId::None).count());
-        s.key(Key::Right); // text size, the last row
+        s.key(Key::Right, "2026.1.1.1.1"); // text size, the last row
         assert_eq!(s.cfg.text_size, TextSize::Large);
     }
 
@@ -747,13 +953,13 @@ mod tests {
         let mut s = UiState::new(Config::default());
         s.receiver = Receiver::Ready;
         s.focus = Focus::Sister;
-        s.key(Key::Down);
-        assert_eq!(s.key(Key::Enter), vec![Effect::OpenCoffee]);
-        s.key(Key::Down);
-        assert_eq!(s.key(Key::Enter), vec![Effect::OpenDownload]);
-        s.key(Key::Up);
+        s.key(Key::Down, "2026.1.1.1.1");
+        assert_eq!(s.key(Key::Enter, "2026.1.1.1.1"), vec![Effect::OpenCoffee]);
+        s.key(Key::Down, "2026.1.1.1.1");
+        assert_eq!(s.key(Key::Enter, "2026.1.1.1.1"), vec![Effect::OpenDownload]);
+        s.key(Key::Up, "2026.1.1.1.1");
         assert_eq!(s.focus, Focus::Coffee);
-        s.key(Key::Up);
+        s.key(Key::Up, "2026.1.1.1.1");
         assert_eq!(s.focus, Focus::Sister);
     }
 
@@ -762,18 +968,50 @@ mod tests {
         let mut s = UiState::new(Config::default());
         s.receiver = Receiver::Ready;
         s.focus = Focus::Name;
-        assert!(s.key(Key::Down).is_empty());
+        assert!(s.key(Key::Down, "2026.1.1.1.1").is_empty());
         assert_eq!(s.focus, Focus::Sister);
-        assert_eq!(s.key(Key::Enter), vec![Effect::OpenSister]);
-        s.key(Key::Up);
+        assert_eq!(s.key(Key::Enter, "2026.1.1.1.1"), vec![Effect::OpenSister]);
+        s.key(Key::Up, "2026.1.1.1.1");
         assert_eq!(s.focus, Focus::Name);
         // With a button for a problem in between.
         s.receiver = Receiver::Failed("x".into());
-        s.key(Key::Down);
+        s.key(Key::Down, "2026.1.1.1.1");
         assert_eq!(s.focus, Focus::Fix);
-        s.key(Key::Down);
+        s.key(Key::Down, "2026.1.1.1.1");
         assert_eq!(s.focus, Focus::Sister);
-        s.key(Key::Up);
+        s.key(Key::Up, "2026.1.1.1.1");
         assert_eq!(s.focus, Focus::Fix);
+    }
+
+    /// The PortableApps.com installer shows the same notice, since it can download UxPlay itself.
+    #[test]
+    fn the_portable_installer_shows_the_same_notice() {
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let notice = words(include_str!("../packaging/windows/portable/EULA.txt"));
+        for row in legal_rows(true) {
+            assert!(notice.contains(&words(&format!("{}: {}", row.label, row.value))), "{}", row.label);
+        }
+    }
+
+    #[test]
+    fn updates_come_only_when_asked_for_and_never_end_a_beam() {
+        let v = "2026.1.1.1.1";
+        let mut s = ready();
+        s.show_components(true);
+        s.looked(Err("no answer".into()), v);
+        assert!(s.part_status().contains("no answer"));
+        s.looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), v);
+        s.checks = Some(Checks { uxplay: Some("1.73.7".into()), package: Some(parts::TESTED.into()), ..Checks::default() });
+        // With a device connected, the new UxPlay waits until it leaves.
+        s.event(Event::Connecting("iPhone".into()));
+        s.event(Event::Picture);
+        assert!(!s.components);
+        assert!(s.updated(Ok(())).is_empty());
+        assert_eq!(s.event(Event::Disconnected), [Effect::Restart]);
+        assert_eq!(s.updated(Ok(())), [Effect::Restart]);
+        assert!(s.updated(Err("x".into())).is_empty());
+        s.show_components(true);
+        s.key(Key::Back, v);
+        assert!(!s.components);
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds LumaPort for Windows (64-bit) from Linux: in dist/, the files
 #   lumaport-<version>-windows-setup.exe      normal install for one user: Start menu, uninstaller
-#   LumaPortPortable_<version>_English.paf.exe  for PortableApps.com; needs LumaPort-PAF, see tools/make-paf.py
+#   LumaPortPortable_<version>_English_online.paf.exe  for PortableApps.com; needs LumaPort-PAF, see tools/make-paf.py
 #   lumaport-<version>-windows-store.msix     for the Microsoft Store, which signs it
 #
 # Uses LumaCast's build setup: Rust with the target x86_64-pc-windows-gnu, and MinGW-w64.
@@ -15,7 +15,10 @@ flatpak run --user --filesystem="$here" --filesystem="$cache" --filesystem="$tar
     . '$cache/tools/env.sh'; export CARGO_TARGET_DIR='$target' CARGO_NET_OFFLINE=true RUSTC_WRAPPER='$here/tools/rustc-small.sh'
     cd '$here' && $1"
 }
-sdk "cargo ${LUMAPORT_CARGO:-build} --release --target x86_64-pc-windows-gnu ${LUMAPORT_LOCKED---locked}"
+# dnssd.dll goes into lumaport.exe, see src/windows.rs.
+sdk "cargo test --release --locked --manifest-path packaging/windows/dnssd/Cargo.toml
+    cargo build --release --locked --target x86_64-pc-windows-gnu --manifest-path packaging/windows/dnssd/Cargo.toml"
+sdk "export LUMAPORT_DNSSD='$target/x86_64-pc-windows-gnu/release/dnssd.dll'; cargo ${LUMAPORT_CARGO:-build} --release --target x86_64-pc-windows-gnu ${LUMAPORT_LOCKED---locked}"
 [ -z "${LUMAPORT_CARGO:-}" ] || exit 0
 out=$target/x86_64-pc-windows-gnu/release/lumaport.exe
 sdk "LUMAPORT_EXE='$out' cargo build --release --locked --target x86_64-pc-windows-gnu --manifest-path packaging/windows/setup/Cargo.toml"
@@ -32,13 +35,20 @@ cp "$out" "$app/App/LumaPort/lumaport.exe"
 package=$(IFS=. read -r y m d h n < VERSION; echo "$y.$((10#$m)).$((10#$d)).$((10#$h$n))")
 sed "s/@PACKAGE@/$package/; s/@VERSION@/$(cat VERSION)/" $src/appinfo.ini > "$app/App/AppInfo/appinfo.ini"
 cp $src/installer.ini "$app/App/AppInfo/"
+cp $src/EULA.txt "$app/App/AppInfo/"
+cp $src/PortableApps.comInstallerCustom.nsh "$app/Other/Source/"
+# The installer wants a file for the optional part; UxPlay itself comes from its own page.
+mkdir -p "$app/Optional1/Other/Source"
+printf 'UxPlay for Windows, downloaded on request: https://github.com/mbologna/uxplay-windows (GPL 3 or later; its source code is there)\r\n' \
+    > "$app/Optional1/Other/Source/UxPlay.txt"
 cp packaging/windows/lumaport.ico "$app/App/AppInfo/appicon.ico"
 for i in 16 32 75 128 256; do
     flatpak run --user --filesystem="$here" --command=rsvg-convert org.freedesktop.Sdk//25.08 -w $i -h $i \
         "$here/ui/icons/lumaport.svg" 2>/dev/null > "$app/App/AppInfo/appicon_$i.png"
 done
-sed -i 's/$/\r/' "$app"/App/AppInfo/*.ini
+sed -i 's/$/\r/' "$app"/App/AppInfo/*.ini "$app/App/AppInfo/EULA.txt"
 cp LICENSE "$app/Other/Source/LICENSE.txt"
+cp NOTICE "$app/Other/Source/NOTICE.txt"
 cp packaging/windows/THIRD-PARTY.txt ui/fonts/LICENSE-Inter.txt "$app/Other/Source/"
 tools/make-paf.py "$app" "$(cat VERSION)" LumaPort-PAF dist
 ls -l dist/*"$(cat VERSION)"*windows* dist/LumaPortPortable_"$(cat VERSION)"*
@@ -50,6 +60,7 @@ trap 'rm -r "$work"' EXIT
 mkdir "$work/msix" "$work/msix/Assets"
 cp "$out" "$work/msix/lumaport.exe"
 cp LICENSE "$work/msix/LICENSE.txt"
+cp NOTICE "$work/msix/NOTICE.txt"
 cp packaging/windows/THIRD-PARTY.txt ui/fonts/LICENSE-Inter.txt "$work/msix/"
 for i in StoreLogo:100 Square150x150Logo:300 Square44x44Logo:176; do
     flatpak run --user --filesystem="$here" --command=rsvg-convert org.freedesktop.Sdk//25.08 -w "${i#*:}" -h "${i#*:}" \

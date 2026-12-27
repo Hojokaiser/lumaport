@@ -1,0 +1,17 @@
+LumaPort is only the window. The programs below do the rest. They are not part of LumaPort. This installer downloads them only if you tick UxPlay on the next page; otherwise LumaPort asks when you start it.
+
+LumaPort: GNU GPL, version 3. No warranty.
+
+UxPlay: Receives. GPL 3 or later; parts LGPL 2.1 or later, MIT. Windows build by a third party: github.com/mbologna/uxplay-windows
+
+GStreamer: Plays. LGPL 2 or later; some plugins GPL 2 or later, MIT, MPL 1.1.
+
+FFmpeg: Decodes. GPL 3 or later.
+
+Libraries: libplist: LGPL 2.1 or later. OpenSSL: Apache 2.0. Others under their own licenses.
+
+Good to know: UxPlay's FairPlay code was reverse engineered, without Apple's approval. In 2004 Apple had a different program, PlayFair, taken offline; that was about iTunes music. Video and sound formats may be patented in your country or region.
+
+Your responsibility: Laws differ by country and region. Please check that you're allowed to use these programs where you live. They come without warranty, and the makers of LumaPort accept no liability for them.
+
+Compatible with AirPlay. AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc. LumaPort is not affiliated with or endorsed by Apple.

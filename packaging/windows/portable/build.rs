@@ -12,6 +12,6 @@ fn main() {
         .set("FileDescription", "LumaPort Portable")
         .set("FileVersion", version.trim())
         .set("ProductVersion", version.trim())
-        .set("LegalCopyright", "GPL-3.0-or-later");
+        .set("LegalCopyright", "GPL-3.0-only");
     res.compile().expect("Windows resources failed to compile");
 }

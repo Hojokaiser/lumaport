@@ -4,6 +4,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod config;
+mod credit;
+mod parts;
 mod sister;
 mod state;
 mod system;
@@ -20,7 +22,7 @@ use anyhow::Result;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use config::{Config, TextSize};
-use state::{Effect, Key, Receiver, Row, Screen, UiState};
+use state::{Effect, Key, Receiver, Row, Screen, Target, UiState};
 use uxplay::{Event, Running};
 
 slint::include_modules!();
@@ -40,6 +42,13 @@ fn on_ui(f: impl FnOnce(&Rc<Controller>) + Send + 'static) {
     });
 }
 
+/// Opens one of the sealed credit's web pages.
+fn browse(page: fn(&credit::Credit) -> &str) {
+    if let Some(credit) = credit::credit() {
+        std::thread::spawn(move || sister::browse(page(credit)));
+    }
+}
+
 struct Controller {
     window: AppWindow,
     dir: PathBuf,
@@ -55,6 +64,7 @@ struct Controller {
     details: Rc<VecModel<SettingRow>>,
     about: Rc<VecModel<SettingRow>>,
     terms: Rc<VecModel<SettingRow>>,
+    parts: Rc<VecModel<SettingRow>>,
 }
 
 impl Controller {
@@ -73,8 +83,11 @@ impl Controller {
                 Effect::FocusMain => self.window.invoke_focus_main(),
                 Effect::SetFullscreen(on) => self.window.window().set_fullscreen(on),
                 Effect::OpenSister => drop(std::thread::spawn(sister::open)),
-                Effect::OpenCoffee => drop(std::thread::spawn(|| sister::browse(sister::COFFEE))),
-                Effect::OpenDownload => drop(std::thread::spawn(|| sister::browse(sister::DOWNLOAD))),
+                Effect::OpenCoffee => browse(|c| &c.coffee),
+                Effect::OpenThanks => browse(|c| &c.thanks),
+                Effect::LookForUpdates => self.look_for_updates(),
+                Effect::Update(tag) => self.update(tag),
+                Effect::OpenDownload => browse(|c| &c.download),
             }
         }
         self.render();
@@ -105,11 +118,33 @@ impl Controller {
         });
     }
 
+    fn look_for_updates(&self) {
+        std::thread::spawn(|| {
+            let result = system::latest();
+            on_ui(move |c| {
+                c.state.borrow_mut().looked(result, VERSION.trim());
+                c.render();
+            });
+        });
+    }
+
+    fn update(&self, tag: String) {
+        std::thread::spawn(move || {
+            let result = system::update(&tag);
+            on_ui(move |c| c.apply(|s| s.updated(result)));
+        });
+    }
+
     /// Starts UxPlay with the current settings, ending the one that runs.
     fn start_uxplay(self: &Rc<Self>) {
         let run = self.run.get() + 1;
         self.run.set(run);
         self.running.borrow_mut().take();
+        // Nothing uses UxPlay's folder now: the moment for an update that is ready.
+        if system::finish_update() {
+            self.state.borrow_mut().receiver = Receiver::Checking;
+            return self.check();
+        }
         let mut s = self.state.borrow_mut();
         let Some(program) = uxplay::find().filter(|_| system::installed()) else {
             s.missing();
@@ -152,7 +187,7 @@ impl Controller {
             }
             _ => return,
         };
-        self.apply(|s| s.key(key));
+        self.apply(|s| s.key(key, VERSION.trim()));
     }
 
     fn render(&self) {
@@ -195,6 +230,18 @@ impl Controller {
         sync(&self.details, s.details().into_iter().map(|r| setting_row(r, false)).collect());
         sync(&self.terms, s.terms().into_iter().map(|r| setting_row(r, false)).collect());
         sync(&self.about, s.about_rows().into_iter().map(|r| setting_row(r, false)).collect());
+        w.set_components_open(s.components);
+        w.set_can_look(s.can_look());
+        w.set_part_status(s.part_status().into());
+        let targets = s.targets(VERSION.trim());
+        let target = targets[s.target.min(targets.len() - 1)];
+        w.set_look_focused(target == Target::LookForUpdates);
+        w.set_close_focused(target == Target::Close);
+        let parts = s.parts(VERSION.trim()).into_iter().enumerate().map(|(i, p)| SettingRow {
+            tag: p.button.map(|(label, _)| label).unwrap_or_default().into(),
+            ..setting_row(p.row, target == Target::Row(i))
+        });
+        sync(&self.parts, parts.collect());
         let rows = s.rows().into_iter().enumerate();
         sync(&self.rows, rows.map(|(i, r)| setting_row(r, s.screen == Screen::Settings && i == s.row)).collect());
     }
@@ -255,12 +302,16 @@ fn wire(window: &AppWindow, controller: &Rc<Controller>) {
     on!(on_fix, |c| c.apply(|s| s.fix()));
     on!(on_open_sister, |c| c.apply(|_| vec![Effect::OpenSister]));
     on!(on_open_coffee, |c| c.apply(|_| vec![Effect::OpenCoffee]));
+    on!(on_open_thanks, |c| c.apply(|_| vec![Effect::OpenThanks]));
     on!(on_open_download, |c| c.apply(|_| vec![Effect::OpenDownload]));
     on!(on_answer, |c, agree| c.apply(|s| s.answer(agree)));
     on!(on_show_about, |c, open| c.apply(|s| {
         s.about = open;
         vec![]
     }));
+    on!(on_show_components, |c, open| c.apply(|s| s.show_components(open)));
+    on!(on_look_for_updates, |c| c.apply(|s| s.choose(Target::LookForUpdates, VERSION.trim())));
+    on!(on_part_clicked, |c, i| c.apply(|s| s.choose(Target::Row(index(i)), VERSION.trim())));
     on!(on_row_clicked, |c, i| c.apply(|s| {
         s.click_row(index(i));
         vec![]
@@ -288,6 +339,13 @@ fn remove_unpacked_copy() {
 
 fn main() -> Result<()> {
     remove_unpacked_copy();
+    let Some(credit) = credit::credit() else {
+        eprintln!("This copy was changed. {} The real app: {}", credit::CHANGED, credit::REAL);
+        let window = ChangedCopy::new()?;
+        window.set_why(credit::CHANGED.into());
+        window.set_real(credit::REAL.into());
+        return Ok(window.run()?);
+    };
     if std::env::args().any(|a| a == "--version") {
         println!("LumaPort {}", VERSION.trim());
         return Ok(());
@@ -305,6 +363,9 @@ fn main() -> Result<()> {
     #[cfg(unix)]
     slint::set_xdg_app_id(std::env::var("FLATPAK_ID").unwrap_or_else(|_| "lumaport".into()))?;
     window.set_corner_text(VERSION.trim().into());
+    window.set_credit(format!("{}\n{}", credit.words.join(" "), credit.page.trim_start_matches("https://").trim_end_matches('/')).into());
+    window.set_maker(credit.maker.as_str().into());
+    window.set_qr(slint::Image::load_from_svg_data(credit.qr().as_bytes())?);
     let controller = Rc::new(Controller {
         window: window.clone_strong(),
         dir,
@@ -319,6 +380,7 @@ fn main() -> Result<()> {
         details: Rc::default(),
         about: Rc::default(),
         terms: Rc::default(),
+        parts: Rc::default(),
     });
     window.set_chips(controller.chips.clone().into());
     window.set_steps(controller.steps.clone().into());
@@ -328,6 +390,7 @@ fn main() -> Result<()> {
     window.set_details(controller.details.clone().into());
     window.set_about(controller.about.clone().into());
     window.set_terms(controller.terms.clone().into());
+    window.set_parts(controller.parts.clone().into());
     CONTROLLER.with(|c| *c.borrow_mut() = Rc::downgrade(&controller));
     wire(&window, &controller);
     controller.render();
@@ -371,6 +434,8 @@ mod tour {
                 link: Some(("Wi-Fi".into(), [192, 0, 2, 10].into())),
                 can_install: true,
                 knows_rc: true,
+                package: Some(parts::TESTED.into()),
+                contents: vec![("GStreamer", "1.28.10".into()), ("FFmpeg plugin", "1.28.10".into()), ("libplist", "2.7.0".into()), ("OpenSSL", "4.1.1".into())],
             });
             s.receiver = Receiver::Ready;
         }),
@@ -400,6 +465,17 @@ mod tour {
             let mut s = c.state.borrow_mut();
             s.about = false;
             s.missing();
+        }),
+        ("12-components", |c| {
+            let mut s = c.state.borrow_mut();
+            s.answer(false);
+            s.receiver = Receiver::Ready;
+            s.checks.as_mut().unwrap().uxplay = Some("1.73.7".into());
+            s.show_components(true);
+            s.looked(Ok(parts::Latest { uxplay: "v1.1.0+up1.74.0".into(), lumaport: "v2026.1.1.1.1".into() }), VERSION.trim());
+        }),
+        ("13-up-to-date", |c| {
+            c.state.borrow_mut().looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), VERSION.trim())
         }),
     ];
 

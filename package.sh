@@ -17,6 +17,7 @@ chmod 755 "$work"
 
 licenses() {
     install -Dm644 LICENSE "$1/LICENSE"
+    install -Dm644 NOTICE "$1/NOTICE"
     install -Dm644 packaging/THIRD-PARTY.txt "$1/THIRD-PARTY.txt"
     install -Dm644 ui/fonts/LICENSE-Inter.txt "$1/LICENSE-Inter.txt"
 }

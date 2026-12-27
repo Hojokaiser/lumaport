@@ -1,0 +1,30 @@
+[package]
+name = "lumaport-dnssd"
+description = "dnssd.dll: lets UxPlay announce this PC with what Windows brings, so it doesn't need Bonjour"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "GPL-3.0-only"
+
+[lib]
+name = "dnssd"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Dns",
+    "Win32_Security",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

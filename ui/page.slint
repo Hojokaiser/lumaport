@@ -751,6 +751,8 @@ component HardwareBar inherits Rectangle {
 
 // Version, codecs and credits, over the page; a click or any key closes it.
 component AboutBox inherits Rectangle {
+    in property <string> credit;
+    in property <string> maker;
     in property <string> version;
     in property <[SettingRow]> rows;
     callback close();
@@ -802,6 +804,20 @@ component AboutBox inherits Rectangle {
             for row in root.rows: SettingRowView {
                 item: row;
             }
+            HorizontalLayout {
+                padding-top: 0.6rem;
+                Text {
+                    text: root.credit;
+                    color: Theme.muted;
+                    font-size: 1.1rem;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "© 2026 " + root.maker;
+                    color: Theme.muted;
+                    font-size: 1.1rem;
+                }
+            }
         }
     }
 }
@@ -848,6 +864,110 @@ component TermsBox inherits Rectangle {
                     focused: root.agree-focused;
                     clicked => {
                         root.answer(true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The parts, their versions and where they come from; each is updated from its maker's page.
+component ComponentsBox inherits Rectangle {
+    in property <[SettingRow]> parts;
+    in property <string> status;
+    in property <bool> can-look;
+    in property <bool> look-focused;
+    in property <bool> close-focused;
+    callback look();
+    callback part-clicked(int);
+    callback close();
+    background: #000000AA;
+    TouchArea {
+        clicked => {
+            root.close();
+        }
+    }
+    Rectangle {
+        width: min(root.width - 6rem, 76rem);
+        height: box.preferred-height;
+        border-radius: 1.6rem;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea {}
+        box := VerticalLayout {
+            padding: 2.4rem;
+            spacing: 0.9rem;
+            Text {
+                text: "Components";
+                color: Theme.fg;
+                font-size: 2rem;
+                font-weight: 800;
+            }
+            for part[i] in root.parts: HorizontalLayout {
+                spacing: 1.6rem;
+                Text {
+                    width: 15rem;
+                    text: part.label;
+                    color: Theme.fg;
+                    font-size: 1.3rem;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 0.2rem;
+                    Text {
+                        text: part.value;
+                        color: Theme.fg;
+                        font-size: 1.3rem;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: part.hint;
+                        color: Theme.muted;
+                        font-size: 1.1rem;
+                        overflow: elide;
+                    }
+                }
+                Rectangle {
+                    height: 3.8rem;
+                    width: part.tag == "" ? 0 : button.preferred-width;
+                    button := HorizontalLayout {
+                        if part.tag != "": Pill {
+                            text: part.tag;
+                            focused: part.focused;
+                            clicked => {
+                                root.part-clicked(i);
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 1.2rem;
+                padding-top: 0.8rem;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.status;
+                    color: Theme.muted;
+                    font-size: 1.2rem;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.can-look: Pill {
+                    text: "Look for updates";
+                    focused: root.look-focused;
+                    clicked => {
+                        root.look();
+                    }
+                }
+                Pill {
+                    text: "Close";
+                    focused: root.close-focused;
+                    clicked => {
+                        root.close();
                     }
                 }
             }
@@ -972,8 +1092,21 @@ export component OnePage inherits Rectangle {
     callback close-panel();
     callback toggle-hardware();
     callback show-about(bool);
+    callback show-components(bool);
+    callback look-for-updates();
+    callback part-clicked(int);
+    in property <bool> components-open;
+    in property <[SettingRow]> parts;
+    in property <string> part-status;
+    in property <bool> can-look;
+    in property <bool> look-focused;
+    in property <bool> close-focused;
     callback open-sister();
     callback open-coffee();
+    callback open-thanks();
+    in property <string> credit;
+    in property <string> maker;
+    in property <image> qr;
     callback open-download();
     callback fullscreen();
     callback row-clicked(int);
@@ -1105,9 +1238,9 @@ export component OnePage inherits Rectangle {
             }
         }
 
-        CornerLink {
+        version-link := CornerLink {
             x: 1.4rem;
-            y: root.height - self.height - 9.2rem;
+            y: root.height - self.height - 7.6rem;
             icon: @image-url("icons/info.svg");
             text: "v" + root.version;
             quiet: true;
@@ -1115,30 +1248,44 @@ export component OnePage inherits Rectangle {
                 root.show-about(true);
             }
         }
+        CornerLink {
+            x: version-link.x + version-link.width;
+            y: version-link.y;
+            icon: @image-url("icons/components.svg");
+            text: "Components";
+            quiet: true;
+            focused: root.remote-focus == 7 && !root.panel-open;
+            clicked => {
+                root.show-components(true);
+            }
+        }
 
-        // Scan it or click it: the web page's part with the coffee, next to the downloads.
+        // The web page's part with the coffee, next to the downloads. Meant to be overlooked until one
+        // looks for it: grey, small, and the QR code is dim until the mouse is on it.
         Rectangle {
             x: 2rem;
             y: root.height - self.height - 1.6rem;
             width: corner.preferred-width;
-            height: 7rem;
+            height: 5.6rem;
             corner := HorizontalLayout {
                 spacing: 0.4rem;
                 Image {
-                    source: @image-url("icons/qr.svg");
-                    width: 7rem;
-                    height: 7rem;
-                    TouchArea {
+                    source: root.qr;
+                    width: 5.6rem;
+                    height: 5.6rem;
+                    opacity: qr-touch.has-hover ? 0.9 : 0.42;
+                    animate opacity { duration: 250ms; }
+                    qr-touch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.open-coffee();
+                            root.open-thanks();
                         }
                     }
                 }
                 VerticalLayout {
                     CornerLink {
-                        height: 3.5rem;
-                        size: 1.25rem;
+                        height: 2.8rem;
+                        quiet: true;
                         icon: @image-url("icons/coffee.svg");
                         text: "Buy me a coffee";
                         focused: root.remote-focus == 5 && !root.panel-open;
@@ -1147,8 +1294,8 @@ export component OnePage inherits Rectangle {
                         }
                     }
                     CornerLink {
-                        height: 3.5rem;
-                        size: 1.25rem;
+                        height: 2.8rem;
+                        quiet: true;
                         icon: @image-url("icons/download.svg");
                         text: "Download";
                         focused: root.remote-focus == 6 && !root.panel-open;
@@ -1226,6 +1373,22 @@ export component OnePage inherits Rectangle {
         }
     }
 
+    if root.components-open && !root.asking: ComponentsBox {
+        parts: root.parts;
+        status: root.part-status;
+        can-look: root.can-look;
+        look-focused: root.look-focused;
+        close-focused: root.close-focused;
+        look => {
+            root.look-for-updates();
+        }
+        part-clicked(i) => {
+            root.part-clicked(i);
+        }
+        close => {
+            root.show-components(false);
+        }
+    }
     if root.asking: TermsBox {
         rows: root.terms;
         agree-focused: root.agree-focused;
@@ -1234,6 +1397,8 @@ export component OnePage inherits Rectangle {
         }
     }
     if root.about-open: AboutBox {
+        credit: root.credit;
+        maker: root.maker;
         version: root.version;
         rows: root.about;
         close => {

@@ -4,10 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const PAGE: &str = "https://github.com/Hojokaiser/lumacast/releases/latest";
-/// Sections of LumaPort's web page, docs/index.html.
-pub const COFFEE: &str = "https://hojokaiser.github.io/lumaport/#coffee";
-pub const DOWNLOAD: &str = "https://hojokaiser.github.io/lumaport/#download";
-
 /// Opens LumaCast: the installed Flatpak, or an AppImage beside this one. Without either, its
 /// download page. Takes a moment, so not for the UI thread.
 #[cfg(unix)]

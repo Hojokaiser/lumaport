@@ -111,7 +111,7 @@ pub fn find() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub use crate::windows::{command as host, uxplay as on_path};
+pub use crate::windows::{receiver as host, uxplay as on_path};
 
 /// A program of the PC itself. Inside the Flatpak it runs outside the sandbox, where the
 /// distribution's UxPlay is, and ends with this app.
@@ -248,10 +248,6 @@ impl Running {
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if cfg!(windows) {
             cmd.current_dir(dir);
-            if crate::config::portable().is_some() {
-                // GStreamer's list of its plugins would otherwise stay behind on the PC.
-                cmd.env("GST_REGISTRY", dir.join("gstreamer-registry.bin"));
-            }
         }
         #[cfg(unix)]
         let parent = std::process::id();
@@ -269,6 +265,8 @@ impl Running {
                 Ok(())
             });
         }
+        #[cfg(windows)]
+        crate::windows::can_be_found(); // Puts dnssd.dll in place if UxPlay has only just come.
         let started = Instant::now();
         let mut child = cmd.spawn().with_context(|| format!("can't start {}", program.display()))?;
         #[cfg(windows)]
@@ -310,7 +308,7 @@ impl Drop for Running {
         if matches!(self.child.try_wait(), Ok(Some(_))) {
             return;
         }
-        // On Windows, Bonjour signs it off from the network once it is gone.
+        // On Windows, the system signs it off from the network once it is gone.
         #[cfg(unix)]
         {
             // SAFETY: the child hasn't been waited for, so the id is still its own.

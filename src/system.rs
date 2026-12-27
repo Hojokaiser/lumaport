@@ -1,4 +1,4 @@
-//! What receiving needs from this PC: UxPlay, the network, Avahi (Windows: Bonjour) and a decoder.
+//! What receiving needs from this PC: UxPlay, the network, Avahi (on Windows built in) and a decoder.
 
 use std::net::{Ipv4Addr, UdpSocket};
 #[cfg(unix)]
@@ -11,7 +11,7 @@ use crate::uxplay;
 pub struct Checks {
     /// UxPlay's version; "" if it is there but doesn't say.
     pub uxplay: Option<String>,
-    /// Avahi runs, or on Windows: Bonjour is there.
+    /// Avahi runs, or on Windows: UxPlay has the dnssd.dll it needs.
     pub avahi: bool,
     /// `None`: can't tell (GStreamer's tools aren't installed).
     pub video: Option<bool>,
@@ -22,11 +22,17 @@ pub struct Checks {
     pub can_install: bool,
     /// UxPlay knows `-rc` (older versions don't).
     pub knows_rc: bool,
+    /// Windows: the package UxPlay came in, and the versions of what else is in it.
+    pub package: Option<String>,
+    pub contents: Vec<(&'static str, String)>,
 }
 
 pub fn check() -> Checks {
     let program = uxplay::find();
+    let (package, contents) = package();
     Checks {
+        package,
+        contents,
         knows_rc: program.as_ref().is_some_and(|p| uxplay::knows(p, "-rc")),
         uxplay: program.map(|p| uxplay::version(&p).unwrap_or_default()),
         avahi: can_be_found(),
@@ -38,10 +44,30 @@ pub fn check() -> Checks {
 }
 
 #[cfg(windows)]
-use crate::windows::{can_install, has_bonjour as can_be_found};
+use crate::windows::{can_be_found, can_install};
 /// Installs what is missing; only called after a yes.
 #[cfg(windows)]
 pub use crate::windows::install as install_uxplay;
+#[cfg(windows)]
+pub use crate::windows::{finish_update, latest, package, update};
+
+/// On Linux the system updates UxPlay, so the window offers none of these there.
+#[cfg(unix)]
+pub fn package() -> (Option<String>, Vec<(&'static str, String)>) {
+    Default::default()
+}
+#[cfg(unix)]
+pub fn finish_update() -> bool {
+    false
+}
+#[cfg(unix)]
+pub fn latest() -> Result<crate::parts::Latest, String> {
+    Err("your system updates UxPlay".into())
+}
+#[cfg(unix)]
+pub fn update(_tag: &str) -> Result<(), String> {
+    Err("your system updates UxPlay".into())
+}
 
 #[cfg(unix)]
 fn can_be_found() -> bool {

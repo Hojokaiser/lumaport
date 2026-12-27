@@ -91,7 +91,7 @@ mod windows_setup {
     }
 
     fn remove(dir: &Path) -> Result<(), String> {
-        if !ask("Remove LumaPort from this PC?\n\nThe UxPlay it downloaded goes too. Your settings and Apple's Bonjour are kept.") {
+        if !ask("Remove LumaPort from this PC?\n\nThe UxPlay it downloaded goes too. Your settings are kept.") {
             return Ok(());
         }
         let exe = dir.join("lumaport.exe");
@@ -106,7 +106,7 @@ mod windows_setup {
         // dir is ...\Programs\LumaPort; what LumaPort downloaded is in ...\LumaPort.
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             if let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("LumaPort")) {
-                for e in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("uxplay-")) {
+                for e in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("uxplay")) {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }

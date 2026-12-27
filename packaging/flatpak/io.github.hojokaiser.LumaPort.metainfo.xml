@@ -4,7 +4,7 @@
   <name>LumaPort</name>
   <summary>Show your iPhone, iPad or Mac on the screen</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
+  <project_license>GPL-3.0-only</project_license>
   <developer id="io.github.hojokaiser"><name>Hojokaiser</name></developer>
   <description>
     <p>LumaPort shows the screen of an iPhone, iPad or Mac on your Linux PC. It is a simple window for UxPlay, a separate program that does the receiving. If UxPlay is missing, LumaPort explains what it is and, if you agree, your system installs it.</p>

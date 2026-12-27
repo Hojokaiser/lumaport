@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Draws ui/icons/qr.svg, the QR code in the window's corner, with this PC's libqrencode.
+"""Draws a QR code as an SVG, with this PC's libqrencode.
 
-    tools/make-qr.py https://hojokaiser.github.io/lumaport/#coffee > ui/icons/qr.svg
+    tools/make-qr.py https://hojokaiser.github.io/lumaport/#coffee
+
+The window's QR code is part of the sealed credit: "qr" in credit/credit.txt has its size and the path of its dots.
 """
 import ctypes, sys
 
