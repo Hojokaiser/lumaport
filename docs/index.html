@@ -103,13 +103,16 @@ footer li a{display:inline-block;padding:8px 0}
     <p>LumaPort shows your iPhone, iPad or Mac on your Linux or Windows PC, over your own network. Free and open source.</p>
     <div class="go"><a class="btn" href="#download">Download LumaPort</a><a class="btn line" href="#how">See how it works</a></div>
   </div>
-  <svg class="scene" viewBox="0 0 1200 620" preserveAspectRatio="xMidYMid slice" role="img" aria-label="A dark room: a phone and a laptop on a table send their picture up a beam of light onto a big screen on the wall.">
+  <svg class="scene" viewBox="0 0 1200 620" preserveAspectRatio="xMidYMid slice" role="img" aria-label="A dark room: a phone and a laptop on a table send their picture up a beam of light onto a big screen on the wall. The picture changes on all three at the same moment.">
     <defs>
       <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5fb3ff"/><stop offset="1" stop-color="#d9eeff"/></linearGradient>
       <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3c4" stop-opacity=".8"/><stop offset="1" stop-color="#8cc8ff" stop-opacity=".12"/></linearGradient>
       <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="600" cy="190" r="560" gradientTransform="matrix(1 0 0 .72 0 53)"><stop offset="0" stop-color="#3f86c8" stop-opacity=".75"/><stop offset=".5" stop-color="#234a75" stop-opacity=".4"/><stop offset="1" stop-color="#101a29" stop-opacity="0"/></radialGradient>
       <linearGradient id="lamp" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3c4" stop-opacity=".22"/><stop offset="1" stop-color="#fff3c4" stop-opacity="0"/></linearGradient>
       <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3b50"/><stop offset="1" stop-color="#121a26"/></linearGradient>
+      <linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f4f86"/><stop offset=".55" stop-color="#f0a77a"/><stop offset="1" stop-color="#fff3c4"/></linearGradient>
+      <linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a1830"/><stop offset="1" stop-color="#2a4f80"/></linearGradient>
+      <!-- The picture on every screen. It changes every few seconds, on all screens at the same moment. -->
       <symbol id="pic" viewBox="0 0 540 300" preserveAspectRatio="xMidYMid slice">
         <rect width="540" height="300" fill="url(#sky)"/>
         <circle cx="290" cy="106" r="74" fill="#fff3c4" opacity=".35"/><circle cx="290" cy="106" r="46" fill="#fff3c4"/>
@@ -118,6 +121,24 @@ footer li a{display:inline-block;padding:8px 0}
         <path d="M112 140L222 238L250 300H150L128 214Z" fill="#1f5f9e"/><path d="M340 164L540 262V300H372L352 226Z" fill="#1f5f9e"/>
         <path d="M112 140L92 157L106 166L116 160L128 171L138 163Z" fill="#fff"/><path d="M340 164L318 178L334 185L344 179L358 188L368 178Z" fill="#fff"/>
         <path d="M0 268C90 244 170 280 270 268S450 250 540 272V300H0Z" fill="#143f6b"/>
+        <g opacity="0">
+          <rect width="540" height="300" fill="url(#dusk)"/>
+          <circle cx="270" cy="196" r="88" fill="#fff3c4" opacity=".3"/><circle cx="270" cy="196" r="54" fill="#ffd98a"/>
+          <path d="M0 196H540V300H0Z" fill="#1f5f9e"/>
+          <path d="M216 210H324M232 226H308M246 242H294M256 258H284" stroke="#ffd98a" stroke-width="5" stroke-linecap="round" opacity=".8"/>
+          <path d="M0 236C60 228 120 244 180 236S300 226 360 236 480 246 540 236V300H0Z" fill="#143f6b"/>
+          <path d="M90 150q10-8 20 0q10-8 20 0M400 120q8-6 16 0q8-6 16 0" stroke="#143f6b" stroke-width="3" fill="none" stroke-linecap="round"/>
+          <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;.3;.344;.68;.7;1" dur="18s" repeatCount="indefinite"/>
+        </g>
+        <g opacity="0">
+          <rect width="540" height="300" fill="url(#night)"/>
+          <g fill="#d9eeff"><circle cx="60" cy="40" r="2"/><circle cx="140" cy="76" r="1.6"/><circle cx="210" cy="30" r="2.2"/><circle cx="330" cy="58" r="1.6"/><circle cx="470" cy="36" r="2"/><circle cx="510" cy="96" r="1.6"/><circle cx="250" cy="96" r="1.4"/><circle cx="30" cy="110" r="1.4"/></g>
+          <circle cx="410" cy="78" r="30" fill="#fff3c4"/><circle cx="424" cy="70" r="26" fill="url(#night)"/>
+          <path d="M0 300V196H40V168H78V206H110V140H150V200H180V178H222V120H262V210H292V160H330V190H370V146H404V204H440V172H476V198H510V156H540V300Z" fill="#143f6b"/>
+          <g fill="#fff3c4"><rect x="120" y="154" width="8" height="10"/><rect x="134" y="176" width="8" height="10"/><rect x="232" y="134" width="8" height="10"/><rect x="246" y="160" width="8" height="10"/><rect x="232" y="186" width="8" height="10"/><rect x="380" y="160" width="8" height="10"/><rect x="306" y="176" width="8" height="10"/><rect x="520" y="170" width="8" height="10"/><rect x="54" y="182" width="8" height="10"/></g>
+          <path d="M0 262C90 250 170 274 270 264S450 252 540 268V300H0Z" fill="#0b2947"/>
+          <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;.633;.677;.956;1" dur="18s" repeatCount="indefinite"/>
+        </g>
       </symbol>
     </defs>
     <rect x="-900" y="-420" width="3000" height="1040" fill="url(#glow)"/>
@@ -222,7 +243,7 @@ footer li a{display:inline-block;padding:8px 0}
 <section class="band sister">
   <div class="in">
     <div><h2>Android phone or Windows PC?</h2><p>LumaCast, the sister app, receives from those with Miracast. It has the same window, and each app opens the other on Linux.</p></div>
-    <a class="btn line" href="https://github.com/Hojokaiser/lumacast">Get LumaCast</a>
+    <a class="btn line" href="https://hojokaiser.github.io/lumacast/">Get LumaCast</a>
   </div>
 </section>
 </main>
@@ -236,6 +257,9 @@ footer li a{display:inline-block;padding:8px 0}
 {
   // Links on the page glide; a link from LumaPort's window arrives at once.
   addEventListener('load', () => setTimeout(() => document.documentElement.classList.add('smooth'), 300));
+
+  // The pictures change together on every screen; they stay still for people who ask for less motion.
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) document.querySelector('.scene').pauseAnimations();
 
   // The little squares of the picture on their way up.
   const colors = ['#5fb3ff', '#2f7fcc', '#fff3c4', '#1f5f9e', '#d9eeff'];
