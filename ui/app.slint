@@ -81,6 +81,7 @@ export component AppWindow inherits Window {
     in property <[SettingRow]> parts;
     in property <string> part-status;
     in property <bool> can-look;
+    in property <bool> has-update;
     in property <bool> look-focused;
     in property <bool> close-focused;
 
@@ -172,6 +173,7 @@ export component AppWindow inherits Window {
             parts: root.parts;
             part-status: root.part-status;
             can-look: root.can-look;
+            has-update: root.has-update;
             look-focused: root.look-focused;
             close-focused: root.close-focused;
             show-components(open) => { root.show-components(open); }

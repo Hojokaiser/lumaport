@@ -63,11 +63,13 @@ pub enum Effect {
     OpenDownload,
     /// Ask the makers' pages for newer versions.
     LookForUpdates,
+    /// Keep what they answered.
+    SaveNews,
     /// Get this package of UxPlay.
     Update(String),
 }
 
-/// What is known about newer versions. Nothing is asked before somebody wants to know.
+/// What is known about newer versions.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Updates {
     Unknown,
@@ -105,6 +107,7 @@ pub enum RowId {
     Pin,
     Sound,
     FixedPorts,
+    LookDaily,
     Resolution,
     Fps,
     PictureFullscreen,
@@ -171,6 +174,7 @@ pub struct UiState {
     pub components: bool,
     pub target: usize,
     pub updates: Updates,
+    pub news: parts::News,
     pub part_note: String,
     /// The page that asks before anything is downloaded is open.
     pub asking: bool,
@@ -205,6 +209,7 @@ impl UiState {
             components: false,
             target: 0,
             updates: Updates::Unknown,
+            news: parts::News::default(),
             part_note: String::new(),
             asking: false,
             agree_focused: false,
@@ -491,6 +496,8 @@ impl UiState {
             Row::toggle(RowId::Software, "Software decoding", c.software_decoding, "If the picture is broken or green"),
             Row::heading("NETWORK"),
             Row::toggle(RowId::FixedPorts, "Fixed ports", c.fixed_ports, ports),
+            Row::heading("UPDATES"),
+            Row::toggle(RowId::LookDaily, "Tell me about updates", c.look_daily, "Asks GitHub once a day"),
             Row::heading("DISPLAY"),
             Row { kind: "slider", ..Row::choice(RowId::TextSize, "Text size", &["Small", "Medium", "Large"], c.text_size as usize) },
         ]
@@ -538,6 +545,7 @@ impl UiState {
             RowId::Pin => c.pin = !c.pin,
             RowId::Sound => c.sound = !c.sound,
             RowId::FixedPorts => c.fixed_ports = !c.fixed_ports,
+            RowId::LookDaily => c.look_daily = !c.look_daily,
             RowId::PictureFullscreen => c.picture_fullscreen = !c.picture_fullscreen,
             RowId::InStep => c.in_step = !c.in_step,
             RowId::Software => c.software_decoding = !c.software_decoding,
@@ -628,7 +636,28 @@ impl UiState {
 
     /// Whether the page can look for updates now.
     pub fn can_look(&self) -> bool {
-        on_windows() && !matches!(self.updates, Updates::Checking | Updates::Loading(_))
+        !matches!(self.updates, Updates::Checking | Updates::Loading(_))
+    }
+
+    /// Whether it is time for the daily question.
+    pub fn look_due(&self, now: u64) -> bool {
+        self.cfg.look_daily && self.can_look() && self.news.is_old(now)
+    }
+
+    /// Whether the corner says that there is something new.
+    pub fn has_update(&self, version: &str) -> bool {
+        let Updates::Known(latest) = &self.updates else { return false };
+        let checks = self.checks.as_ref();
+        let uxplay = on_windows()
+            && checks.is_some_and(|c| c.uxplay.is_some() && parts::newer_package(&latest.uxplay, c.package.as_deref()))
+            && latest.uxplay != self.news.skipped;
+        self.cfg.look_daily && (uxplay || parts::newer_lumaport(&latest.lumaport, version))
+    }
+
+    /// What was found on another day still counts.
+    pub fn remember(&mut self, news: parts::News) {
+        self.updates = news.latest().map_or(Updates::Unknown, Updates::Known);
+        self.news = news;
     }
 
     pub fn part_status(&self) -> String {
@@ -662,6 +691,12 @@ impl UiState {
                 Some((_, PartAction::Update(tag))) => {
                     self.updates = Updates::Loading(tag.clone());
                     self.part_note.clear();
+                    let installed = self.checks.as_ref().and_then(|c| c.package.as_deref());
+                    if !parts::newer_package(&tag, installed) {
+                        // Going back: the newer one needn't be announced again.
+                        self.news.skipped = self.news.uxplay.clone();
+                        return vec![Effect::SaveNews, Effect::Update(tag)];
+                    }
                     return vec![Effect::Update(tag)];
                 }
                 None => {}
@@ -670,9 +705,26 @@ impl UiState {
         vec![]
     }
 
-    pub fn looked(&mut self, result: Result<parts::Latest, String>, version: &str) {
+    /// The answer to the daily question: no messages, whatever it is.
+    pub fn looked_daily(&mut self, result: Result<parts::Latest, String>, now: u64) -> Vec<Effect> {
+        let Ok(latest) = result else { return vec![] }; // asked again in an hour
+        self.keep(&latest, now);
+        if self.can_look() {
+            self.updates = Updates::Known(latest);
+        }
+        vec![Effect::SaveNews]
+    }
+
+    fn keep(&mut self, latest: &parts::Latest, now: u64) {
+        self.news = parts::News { asked: now, lumaport: latest.lumaport.clone(), uxplay: latest.uxplay.clone(), skipped: std::mem::take(&mut self.news.skipped) };
+    }
+
+    pub fn looked(&mut self, result: Result<parts::Latest, String>, version: &str, now: u64) -> Vec<Effect> {
+        let mut effects = vec![];
         match result {
             Ok(latest) => {
+                self.keep(&latest, now);
+                effects.push(Effect::SaveNews);
                 let tag = self.checks.as_ref().and_then(|c| c.package.as_deref());
                 let new = parts::newer_package(&latest.uxplay, tag) || parts::newer_lumaport(&latest.lumaport, version);
                 self.part_note = if new { "" } else { "Everything is up to date." }.into();
@@ -680,15 +732,16 @@ impl UiState {
             }
             Err(e) => {
                 self.part_note = format!("Couldn't look for updates: {e}");
-                self.updates = Updates::Unknown;
+                self.updates = self.news.latest().map_or(Updates::Unknown, Updates::Known);
             }
         }
         self.target = 0;
+        effects
     }
 
     /// The new package is ready; it is used from UxPlay's next start on. A running beam isn't ended.
     pub fn updated(&mut self, result: Result<(), String>) -> Vec<Effect> {
-        self.updates = Updates::Unknown;
+        self.updates = self.news.latest().map_or(Updates::Unknown, Updates::Known);
         self.target = 0;
         let beaming = matches!(self.screen, Screen::Connecting | Screen::Beaming);
         match result {
@@ -998,9 +1051,9 @@ mod tests {
         let v = "2026.1.1.1.1";
         let mut s = ready();
         s.show_components(true);
-        s.looked(Err("no answer".into()), v);
+        s.looked(Err("no answer".into()), v, 5);
         assert!(s.part_status().contains("no answer"));
-        s.looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), v);
+        s.looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), v, 5);
         s.checks = Some(Checks { uxplay: Some("1.73.7".into()), package: Some(parts::TESTED.into()), ..Checks::default() });
         // With a device connected, the new UxPlay waits until it leaves.
         s.event(Event::Connecting("iPhone".into()));
@@ -1013,5 +1066,25 @@ mod tests {
         s.show_components(true);
         s.key(Key::Back, v);
         assert!(!s.components);
+    }
+
+    #[test]
+    fn the_daily_question_is_quiet_and_can_be_turned_off() {
+        let (v, day) = ("2026.1.1.1.1", 24 * 60 * 60);
+        let mut s = ready();
+        assert!(s.look_due(20_000 * day));
+        // Offline: no message, and it stays due.
+        assert!(s.looked_daily(Err("offline".into()), 20_000 * day).is_empty());
+        assert!(s.look_due(20_000 * day) && s.part_status().is_empty() && !s.has_update(v));
+        let new = parts::Latest { uxplay: String::new(), lumaport: "v2026.2.1.1.1".into() };
+        assert_eq!(s.looked_daily(Ok(new), 20_000 * day), [Effect::SaveNews]);
+        assert!(s.has_update(v) && !s.has_update("2026.2.1.1.1") && s.notice.is_empty() && !s.components);
+        assert!(!s.look_due(20_000 * day + 3600) && s.look_due(20_001 * day));
+        // The next start knows it without asking.
+        let mut next = ready();
+        next.remember(s.news.clone());
+        assert!(next.has_update(v) && !next.look_due(20_000 * day + 7200));
+        next.cfg.look_daily = false;
+        assert!(!next.has_update(v) && !next.look_due(30_000 * day));
     }
 }

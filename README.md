@@ -49,8 +49,9 @@ On Windows, LumaPort downloads [this build of UxPlay](https://github.com/mbologn
 GStreamer and FFmpeg inside (GPL 3 or later). About 80 MB. Apple's Bonjour isn't needed: LumaPort brings a small DLL that
 lets UxPlay use the discovery built into Windows 10 and 11.
 
-**Components** (bottom left) lists the parts with their versions and where they come from. On Windows, "Look for updates"
-asks the makers' pages, and "Update" gets the new UxPlay package straight from its maker, checked against the checksum
+**Components** (bottom left) lists the parts with their versions and where they come from. Once a day, LumaPort asks GitHub for
+newer versions; if there is one, the link says "Update available". No pop-up, and you can turn it off in the settings
+("Tell me about updates"). "Look for updates" asks at once. On Windows, "Update" gets the new UxPlay package straight from its maker, checked against the checksum
 published there. If something goes wrong, the old one stays, and one click brings back the version LumaPort was made for. On Linux, your
 system updates UxPlay.
 

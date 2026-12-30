@@ -1099,6 +1099,8 @@ export component OnePage inherits Rectangle {
     in property <[SettingRow]> parts;
     in property <string> part-status;
     in property <bool> can-look;
+    // Something newer is known: the Components link says so.
+    in property <bool> has-update;
     in property <bool> look-focused;
     in property <bool> close-focused;
     callback open-sister();
@@ -1173,7 +1175,6 @@ export component OnePage inherits Rectangle {
                         height: 0.8rem;
                         border-radius: self.width / 2;
                         background: root.status-error ? Theme.error : Theme.accent;
-                        opacity: root.status-error ? 1 : 0.6 + 0.4 * sin(animation-tick() / 1s * 180deg);
                     }
                 }
                 Text {
@@ -1252,8 +1253,8 @@ export component OnePage inherits Rectangle {
             x: version-link.x + version-link.width;
             y: version-link.y;
             icon: @image-url("icons/components.svg");
-            text: "Components";
-            quiet: true;
+            text: root.has-update ? "Update available" : "Components";
+            quiet: !root.has-update;
             focused: root.remote-focus == 7 && !root.panel-open;
             clicked => {
                 root.show-components(true);

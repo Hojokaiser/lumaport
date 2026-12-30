@@ -1,7 +1,12 @@
 //! The parts LumaPort works with on Windows, and where their updates come from: always the page of
 //! whoever makes them. UxPlay, GStreamer and FFmpeg come in one package, built to fit each other,
-//! so they are updated together. LumaPort looks for updates only when asked to.
+//! so they are updated together. LumaPort asks for the newest versions once a day (a setting turns
+//! that off) or when asked to, and gets nothing without a click.
 #![cfg_attr(not(windows), allow(dead_code))]
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 /// UxPlay's own project offers no Windows program; this is the build LumaPort uses.
 pub const SOURCE: &str = "https://github.com/mbologna/uxplay-windows";
@@ -17,8 +22,40 @@ pub const LUMAPORT: &str = "https://github.com/Hojokaiser/lumaport";
 /// The newest versions, as their pages name them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Latest {
+    /// "" on Linux, where the system updates it.
     pub uxplay: String,
     pub lumaport: String,
+}
+
+/// What was found last, kept in `updates.toml` so that one question a day is enough.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct News {
+    /// When it was asked for, in seconds since 1970.
+    pub asked: u64,
+    pub lumaport: String,
+    pub uxplay: String,
+    /// The package somebody went back from: no notice about that one.
+    pub skipped: String,
+}
+
+impl News {
+    pub fn load(path: &Path) -> News {
+        std::fs::read_to_string(path).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        Ok(std::fs::write(path, toml::to_string(self)?)?)
+    }
+
+    /// A day has passed, or the clock was set back.
+    pub fn is_old(&self, now: u64) -> bool {
+        now.abs_diff(self.asked) >= 24 * 60 * 60
+    }
+
+    pub fn latest(&self) -> Option<Latest> {
+        (!self.lumaport.is_empty()).then(|| Latest { uxplay: self.uxplay.clone(), lumaport: self.lumaport.clone() })
+    }
 }
 
 pub fn zip_url(tag: &str) -> String {

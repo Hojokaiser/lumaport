@@ -44,6 +44,8 @@ pub struct Config {
     pub sound: bool,
     pub pin: bool,
     pub fixed_ports: bool,
+    /// Ask GitHub once a day for newer versions.
+    pub look_daily: bool,
     pub resolution: Resolution,
     pub fps: u32,
     pub picture_fullscreen: bool,
@@ -63,6 +65,7 @@ impl Default for Config {
             sound: true,
             pin: false,
             fixed_ports: false,
+            look_daily: true,
             resolution: Resolution::FullHd,
             fps: 60,
             picture_fullscreen: false,
@@ -80,6 +83,7 @@ impl Config {
     /// Whether UxPlay has to start again for the change from `old`.
     pub fn needs_restart(&self, old: &Config) -> bool {
         let receiving = |c: &Config| Config {
+            look_daily: true,
             text_size: TextSize::Medium,
             details_open: false,
             window_fullscreen: false,

@@ -49,6 +49,14 @@ fn browse(page: fn(&credit::Credit) -> &str) {
     }
 }
 
+/// In LumaPort's folder: the newest versions found, and when.
+const NEWS: &str = "updates.toml";
+
+/// Seconds since 1970.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 struct Controller {
     window: AppWindow,
     dir: PathBuf,
@@ -85,7 +93,12 @@ impl Controller {
                 Effect::OpenSister => drop(std::thread::spawn(sister::open)),
                 Effect::OpenCoffee => browse(|c| &c.coffee),
                 Effect::OpenThanks => browse(|c| &c.thanks),
-                Effect::LookForUpdates => self.look_for_updates(),
+                Effect::LookForUpdates => self.look_for_updates(false),
+                Effect::SaveNews => {
+                    if let Err(e) = self.state.borrow().news.save(&self.dir.join(NEWS)) {
+                        eprintln!("couldn't keep the versions found: {e:#}");
+                    }
+                }
                 Effect::Update(tag) => self.update(tag),
                 Effect::OpenDownload => browse(|c| &c.download),
             }
@@ -118,14 +131,18 @@ impl Controller {
         });
     }
 
-    fn look_for_updates(&self) {
-        std::thread::spawn(|| {
+    fn look_for_updates(&self, daily: bool) {
+        std::thread::spawn(move || {
             let result = system::latest();
-            on_ui(move |c| {
-                c.state.borrow_mut().looked(result, VERSION.trim());
-                c.render();
-            });
+            on_ui(move |c| c.apply(|s| if daily { s.looked_daily(result, now()) } else { s.looked(result, VERSION.trim(), now()) }));
         });
+    }
+
+    /// Asks for newer versions if a day has passed since the last time.
+    fn look_if_due(&self) {
+        if self.state.borrow().look_due(now()) {
+            self.look_for_updates(true);
+        }
     }
 
     fn update(&self, tag: String) {
@@ -159,6 +176,9 @@ impl Controller {
         let events = Arc::new(move |event: Event| {
             on_ui(move |c| {
                 if c.run.get() == run {
+                    if matches!(event, Event::Exited(..)) {
+                        c.running.borrow_mut().take(); // clears up what is left of it
+                    }
                     c.apply(|s| s.event(event));
                 }
             })
@@ -232,6 +252,7 @@ impl Controller {
         sync(&self.about, s.about_rows().into_iter().map(|r| setting_row(r, false)).collect());
         w.set_components_open(s.components);
         w.set_can_look(s.can_look());
+        w.set_has_update(s.has_update(VERSION.trim()));
         w.set_part_status(s.part_status().into());
         let targets = s.targets(VERSION.trim());
         let target = targets[s.target.min(targets.len() - 1)];
@@ -393,8 +414,20 @@ fn main() -> Result<()> {
     window.set_parts(controller.parts.clone().into());
     CONTROLLER.with(|c| *c.borrow_mut() = Rc::downgrade(&controller));
     wire(&window, &controller);
+    controller.state.borrow_mut().remember(parts::News::load(&controller.dir.join(NEWS)));
     controller.render();
     controller.check();
+    controller.look_if_due();
+    // An app that stays open for days asks again, and so does one that was offline.
+    let hourly = slint::Timer::default();
+    hourly.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(60 * 60), {
+        let weak = Rc::downgrade(&controller);
+        move || {
+            if let Some(c) = weak.upgrade() {
+                c.look_if_due();
+            }
+        }
+    });
 
     window.show()?;
     if fullscreen {
@@ -472,11 +505,17 @@ mod tour {
             s.receiver = Receiver::Ready;
             s.checks.as_mut().unwrap().uxplay = Some("1.73.7".into());
             s.show_components(true);
-            s.looked(Ok(parts::Latest { uxplay: "v1.1.0+up1.74.0".into(), lumaport: "v2026.1.1.1.1".into() }), VERSION.trim());
+            s.looked(Ok(parts::Latest { uxplay: "v1.1.0+up1.74.0".into(), lumaport: "v2099.1.1.1.1".into() }), VERSION.trim(), 1);
         }),
         ("13-up-to-date", |c| {
-            c.state.borrow_mut().looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), VERSION.trim())
+            c.state.borrow_mut().looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), VERSION.trim(), 1);
         }),
+        ("14-update-available", |c| {
+            let mut s = c.state.borrow_mut();
+            s.show_components(false);
+            s.looked_daily(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2099.1.1.1.1".into() }), 1);
+        }),
+        ("15-update-available-panel", |c| c.apply(|s| s.open_settings())),
     ];
 
     pub fn start(c: Rc<Controller>, dir: PathBuf) {

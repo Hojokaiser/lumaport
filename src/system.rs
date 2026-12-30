@@ -62,7 +62,29 @@ pub fn finish_update() -> bool {
 }
 #[cfg(unix)]
 pub fn latest() -> Result<crate::parts::Latest, String> {
-    Err("your system updates UxPlay".into())
+    use crate::parts::{tag_in, Latest, LUMAPORT};
+    let page = format!("{LUMAPORT}/releases/latest");
+    let run = |program: &str, options: &[&str]| std::process::Command::new(program).args(options).arg(&page).stdin(Stdio::null()).output();
+    // Only where the page leads to is wanted, not the page.
+    let curl = ["-q", "--silent", "--proto", "=https", "--max-time", "40", "--output", "/dev/null", "--write-out", "%{redirect_url}"];
+    let wget = ["--no-config", "--server-response", "--spider", "--max-redirect=0", "--tries=1", "--timeout=40"];
+    let to = match run("curl", &curl) {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(_) => {
+            let out = run("wget", &wget).map_err(|_| "it needs the program curl or wget")?;
+            location(&String::from_utf8_lossy(&out.stderr)).unwrap_or_default()
+        }
+    };
+    if to.trim().is_empty() {
+        return Err("the page didn't answer; is the PC online?".into());
+    }
+    let lumaport = tag_in(&to, LUMAPORT).ok_or("the answer wasn't the expected one")?;
+    Ok(Latest { uxplay: String::new(), lumaport })
+}
+/// The address in the "Location:" line that wget prints.
+#[cfg(unix)]
+fn location(answer: &str) -> Option<String> {
+    answer.lines().find_map(|l| l.trim().strip_prefix("Location: ")?.split_whitespace().next().map(str::to_owned))
 }
 #[cfg(unix)]
 pub fn update(_tag: &str) -> Result<(), String> {
@@ -169,5 +191,11 @@ mod tests {
             eth0 00000000 0102A8C0 0003 0 0 100 00000000 0 0 0\n\
             eth0 0002A8C0 00000000 0001 0 0 100 00FFFFFF 0 0 0";
         assert_eq!(super::default_interface(routes).as_deref(), Some("eth0"));
+    }
+
+    #[test]
+    fn reads_where_wget_was_sent() {
+        let answer = "  HTTP/1.1 302 Found\n  Location: https://github.com/a/b/releases/tag/v1\nLocation: x [following]";
+        assert_eq!(super::location(answer).as_deref(), Some("https://github.com/a/b/releases/tag/v1"));
     }
 }
