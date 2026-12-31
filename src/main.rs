@@ -118,6 +118,22 @@ impl Controller {
         });
     }
 
+    /// Fills in "Video" and "Sound" once UxPlay runs, or can't: receiving doesn't wait for it.
+    fn look_at_decoders(&self) {
+        if self.state.borrow().checks.as_ref().is_none_or(|c| c.video.or(c.sound).is_some()) {
+            return;
+        }
+        std::thread::spawn(|| {
+            let (video, sound) = system::decoders();
+            on_ui(move |c| {
+                if let Some(checks) = &mut c.state.borrow_mut().checks {
+                    (checks.video, checks.sound) = (video, sound);
+                }
+                c.render();
+            });
+        });
+    }
+
     fn install(self: &Rc<Self>) {
         std::thread::spawn(|| {
             let result = system::install_uxplay();
@@ -165,7 +181,8 @@ impl Controller {
         let mut s = self.state.borrow_mut();
         let Some(program) = uxplay::find().filter(|_| system::installed()) else {
             s.missing();
-            return;
+            drop(s);
+            return self.look_at_decoders();
         };
         s.pin = s.cfg.pin.then(uxplay::new_pin);
         s.receiver = Receiver::Starting;
@@ -179,7 +196,11 @@ impl Controller {
                     if matches!(event, Event::Exited(..)) {
                         c.running.borrow_mut().take(); // clears up what is left of it
                     }
+                    let settled = matches!(event, Event::Ready | Event::Exited(..));
                     c.apply(|s| s.event(event));
+                    if settled {
+                        c.look_at_decoders();
+                    }
                 }
             })
         });

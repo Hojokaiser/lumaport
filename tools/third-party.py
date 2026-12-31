@@ -4,6 +4,10 @@
     cargo metadata --format-version 1 --locked --filter-platform <target> | tools/third-party.py > THIRD-PARTY.txt
 
 Several builds go into one list when their metadata comes one after the other.
+Metadata also names optional packages that aren't built. A file with one "name version" a line
+limits the list to those (from `cargo tree -e normal,build --prefix none`):
+
+    ... | tools/third-party.py tree.txt > THIRD-PARTY.txt
 """
 import json, pathlib, sys
 
@@ -20,6 +24,9 @@ for line in filter(str.strip, sys.stdin):
         todo += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] != "dev" for k in d["dep_kinds"])]
     used.discard(meta["resolve"]["root"])
     found |= {p["id"]: p for p in meta["packages"] if p["id"] in used}
+if len(sys.argv) > 1:
+    built = set(pathlib.Path(sys.argv[1]).read_text().splitlines())
+    found = {i: p for i, p in found.items() if f"{p['name']} {p['version']}" in built}
 packages = sorted(found.values(), key=lambda p: (p["name"], p["version"]))
 
 print("Third-party software in LumaPort\n")

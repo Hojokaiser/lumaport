@@ -98,7 +98,7 @@ impl Config {
                 eprintln!("{}: {e}; using the default settings", path.display());
                 Config::default()
             }),
-            Err(_) => Config::default(),
+            Err(_) => Config::default().gentle(std::thread::available_parallelism().map_or(1, |n| n.get())),
         };
         // The app was called LumaBeam until 2026-12-24.
         if let Some(host) = cfg.name.strip_suffix("LumaBeam") {
@@ -106,6 +106,14 @@ impl Config {
         }
         cfg.name = clean_name(&cfg.name).unwrap_or_else(|| Config::default().name);
         cfg
+    }
+
+    /// The first settings on a small, old PC: a picture it can show without stuttering.
+    fn gentle(self, processors: usize) -> Config {
+        if processors > 2 {
+            return self;
+        }
+        Config { resolution: Resolution::Hd, fps: 30, ..self }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -218,6 +226,13 @@ mod tests {
         assert_eq!(cfg, back);
         // Missing settings take their defaults.
         assert!(toml::from_str::<Config>("name = \"Den\"").unwrap().sound);
+    }
+
+    #[test]
+    fn a_small_pc_starts_with_less() {
+        let small = Config::default().gentle(2);
+        assert_eq!((small.resolution, small.fps), (Resolution::Hd, 30));
+        assert_eq!((Config::default().gentle(4).resolution, Config::default().gentle(4).fps), (Resolution::FullHd, 60));
     }
 
     #[test]

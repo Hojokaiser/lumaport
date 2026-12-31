@@ -13,7 +13,7 @@ pub struct Checks {
     pub uxplay: Option<String>,
     /// Avahi runs, or on Windows: UxPlay has the dnssd.dll it needs.
     pub avahi: bool,
-    /// `None`: can't tell (GStreamer's tools aren't installed).
+    /// `None`: can't tell (yet, or GStreamer's tools aren't installed).
     pub video: Option<bool>,
     pub sound: Option<bool>,
     /// "Wi-Fi" or "LAN", and the address.
@@ -27,6 +27,13 @@ pub struct Checks {
     pub contents: Vec<(&'static str, String)>,
 }
 
+/// Whether video and sound can be decoded. Slow the first time on an old PC (GStreamer looks through
+/// all its plugins), so it's asked apart from the rest.
+pub fn decoders() -> (Option<bool>, Option<bool>) {
+    (has_element("avdec_h264"), has_element("avdec_aac"))
+}
+
+/// Everything but `video` and `sound`, which `decoders` finds out.
 pub fn check() -> Checks {
     let program = uxplay::find();
     let (package, contents) = package();
@@ -36,8 +43,8 @@ pub fn check() -> Checks {
         knows_rc: program.as_ref().is_some_and(|p| uxplay::knows(p, "-rc")),
         uxplay: program.map(|p| uxplay::version(&p).unwrap_or_default()),
         avahi: can_be_found(),
-        video: has_element("avdec_h264"),
-        sound: has_element("avdec_aac"),
+        video: None,
+        sound: None,
         link: link(),
         can_install: can_install(),
     }

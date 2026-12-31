@@ -16,7 +16,7 @@ Android phone or Windows PC? That's what [LumaCast](https://github.com/Hojokaise
 For 64-bit PCs. Download one of these from [Releases](https://github.com/Hojokaiser/lumaport/releases/latest); no commands needed:
 
 - **`.flatpak`**: any Linux with Flatpak. Open the file with your software app and install it.
-- **`.AppImage`**: one file, nothing to install. In its Properties, allow it to run as a program, then open it. Needs glibc 2.39 or newer.
+- **`.AppImage`**: one file, nothing to install. In its Properties, allow it to run as a program, then open it. Needs glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 or later).
 
 **Windows 10 and 11: test version.** It has not run on a real Windows PC yet; please report how it goes.
 
@@ -74,6 +74,7 @@ system. If you see empty boxes instead of letters, install the fonts for your la
 |---|---|
 | The name isn't in the list | Same network on both? Open the bar at the top: every line should be ticked. With a firewall, switch on **Fixed ports** and open the ports it lists. |
 | No picture | **Picture window**: OpenGL or Automatic. |
+| The picture stutters on an older PC | **Resolution** 720p and **Frame rate** 30 fps. |
 | Broken or green picture | **Software decoding** on. |
 | Black picture in a video app | The video is copy-protected (Netflix and others). That can't be shown. |
 

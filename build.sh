@@ -25,6 +25,7 @@ else
         cd '$here' && $steps"
     out=$target/release/lumaport
 fi
+python3 tools/older-linux.py "$out"
 mkdir -p dist
 # Stored compressed; tools/launcher.sh in front unpacks it when it starts.
 { cat tools/launcher.sh; xz --x86 --lzma2=preset=9e,dict=16MiB,lc=0,lp=0,pb=0 -c "$out"; } > dist/lumaport

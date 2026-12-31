@@ -642,17 +642,16 @@ component Strip inherits Rectangle {
         }
     }
     for item[k] in root.items: Text {
-        // Rotated about its centre, so it is placed as if upright.
-        width: root.slot - 0.6rem;
-        height: 2rem;
-        x: (root.width - self.width) / 2;
+        width: root.width - 0.4rem;
+        height: root.slot - 0.6rem;
+        x: 0.2rem;
         y: 1rem + root.slot * (k + 2) + (root.slot - self.height) / 2;
         text: item;
         color: Theme.fg;
-        font-size: 1.15rem;
+        font-size: 1.05rem;
         horizontal-alignment: center;
         vertical-alignment: center;
-        transform-rotation: 90deg;
+        wrap: word-wrap;
     }
     for k in root.slots - 1: Rectangle {
         x: (root.width - self.width) / 2;
