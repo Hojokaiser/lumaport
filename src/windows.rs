@@ -162,7 +162,9 @@ fn fetch(tag: &str, sum: &str) -> Result<(), String> {
     let new = dir.join("uxplay-new");
     let done = download(tag, sum, &zip).and_then(|()| unpack(&zip, &new)).and_then(|()| {
         let program = new.join("bin").join("uxplay.exe");
-        crate::uxplay::version(&program).ok_or("the new UxPlay doesn't start on this PC")?;
+        if crate::uxplay::Program::at(program).version().is_empty() {
+            return Err("the new UxPlay doesn't start on this PC".into());
+        }
         std::fs::write(new.join(TAG_FILE), tag).map_err(|e| e.to_string())
     });
     let _ = std::fs::remove_file(&zip);
@@ -258,6 +260,9 @@ pub fn link_kind() -> &'static str {
 
 /// Ends its program when it is dropped, or when LumaPort ends in any way.
 pub struct Job(HANDLE);
+
+// SAFETY: Windows' handles may be used from any thread.
+unsafe impl Send for Job {}
 
 impl Job {
     pub fn with(child: &Child) -> Option<Job> {

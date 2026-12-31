@@ -4,3 +4,6 @@ Other scripts (Greek, Cyrillic, Chinese, ...) use the system's fonts. Made with 
 
     hb-subset Inter-<Weight>.otf --unicodes="20-7E,A0-24F,2010-2027,2030-203A,20AC,2122,2190-2195,D7,25CF" \
         --layout-features='kern,liga,calt,ccmp,locl,mark,mkmk' --output-file=<out>.otf
+
+SemiBold and Bold only show LumaPort's own English text, never names, so they have fewer letters:
+--unicodes="20-7E,A0,A9,AB,B7,BB,D7,2010-2027,2030-203A,2190-2195,25CF"

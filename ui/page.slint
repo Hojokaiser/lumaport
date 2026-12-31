@@ -44,7 +44,8 @@ component NameBox inherits Rectangle {
     in property <bool> editing;
     in property <bool> focused;
     callback rename();
-    callback accepted(string);
+    callback accepted();
+    callback edited(string);
 
     property <bool> hovered: touch.has-hover || pen-touch.has-hover;
     height: 6rem;
@@ -70,8 +71,11 @@ component NameBox inherits Rectangle {
             font-weight: 800;
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.bg;
+            edited => {
+                root.edited(self.text);
+            }
             accepted => {
-                root.accepted(self.text);
+                root.accepted();
             }
         }
         VerticalLayout {
@@ -125,8 +129,7 @@ component NameBox inherits Rectangle {
     }
 }
 
-// A drop-down: the chosen option, and a list of all of them on click. Options that can't
-// work are greyed out (their reason shows in the row's hint).
+// A drop-down: the chosen option, and a list of all of them on click.
 component Dropdown inherits Rectangle {
     in property <[OptionItem]> options;
     in property <bool> focused;
@@ -177,7 +180,7 @@ component Dropdown inherits Rectangle {
                 for option[j] in root.options: Rectangle {
                     height: 2.8rem;
                     border-radius: 0.6rem;
-                    background: option-touch.has-hover && option.enabled ? Theme.panel : transparent;
+                    background: option-touch.has-hover ? Theme.panel : transparent;
                     HorizontalLayout {
                         padding-left: 0.8rem;
                         spacing: 0.6rem;
@@ -190,14 +193,13 @@ component Dropdown inherits Rectangle {
                         }
                         Text {
                             text: option.label;
-                            color: option.enabled ? Theme.fg : Theme.disabled-fg;
+                            color: Theme.fg;
                             font-size: 1.2rem;
                             vertical-alignment: center;
                         }
                     }
                     option-touch := TouchArea {
-                        enabled: option.enabled;
-                        mouse-cursor: option.enabled ? pointer : not-allowed;
+                        mouse-cursor: pointer;
                         clicked => {
                             root.picked(j);
                         }
@@ -208,70 +210,17 @@ component Dropdown inherits Rectangle {
     }
 }
 
-// ‹ value › in the same box as a drop-down, for long lists (channel) and numbers (delay).
-component StepBox inherits Rectangle {
-    in property <string> value;
-    in property <bool> focused;
-    callback step(int);
-    width: 15rem;
-    height: 3rem;
-    border-radius: 0.8rem;
-    background: Theme.button;
-    border-width: root.focused ? 0.2rem : 1px;
-    border-color: root.focused ? Theme.accent : Theme.line;
-    HorizontalLayout {
-        padding-left: 1rem;
-        padding-right: 1rem;
-        Text {
-            text: "‹";
-            color: Theme.accent;
-            font-size: 1.6rem;
-            vertical-alignment: center;
-        }
-        Text {
-            horizontal-stretch: 1;
-            text: root.value;
-            color: Theme.fg;
-            font-size: 1.2rem;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        Text {
-            text: "›";
-            color: Theme.accent;
-            font-size: 1.6rem;
-            vertical-alignment: center;
-        }
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.step(touch.mouse-x < root.width / 2 ? -1 : 1);
-        }
-    }
-}
-
 // Small A ——●—— large A: one stop per option.
 component TextSlider inherits Rectangle {
     in property <[OptionItem]> options;
     in property <bool> focused;
     callback picked(int);
     property <int> count: root.options.length;
-    property <int> chosen: 1;
     width: 15rem;
     height: 3rem;
     border-radius: 0.8rem;
     border-width: root.focused ? 0.2rem : 0px;
     border-color: Theme.accent;
-    for option[j] in root.options: Rectangle {
-        visible: false;
-        init => {
-            if (option.selected) {
-                root.chosen = j;
-            }
-        }
-        changed width => {}
-    }
     HorizontalLayout {
         padding-left: 0.6rem;
         padding-right: 0.6rem;
@@ -413,11 +362,10 @@ component PanelRow inherits VerticalLayout {
     in property <SettingRow> item;
     callback activate();
     callback option-clicked(int);
-    callback step(int);
 
     padding-top: root.item.kind == "heading" ? 1.4rem : 0.45rem;
     padding-bottom: 0.45rem;
-    min-height: root.item.kind == "note" || root.item.kind == "heading" ? 0 : 4rem;
+    min-height: root.item.kind == "heading" ? 0 : 4rem;
     if root.item.kind == "heading": Text {
         text: root.item.label;
         color: Theme.muted;
@@ -425,39 +373,7 @@ component PanelRow inherits VerticalLayout {
         font-weight: 700;
         letter-spacing: 0.12rem;
     }
-    if root.item.kind == "note": VerticalLayout {
-        spacing: 0.2rem;
-        if root.item.label != "": Text {
-            text: root.item.label;
-            color: Theme.warn;
-            font-size: 1.05rem;
-            font-weight: 600;
-        }
-        Text {
-            text: root.item.value;
-            color: Theme.muted;
-            font-size: 1rem;
-            wrap: word-wrap;
-        }
-    }
-    if root.item.kind == "kv": HorizontalLayout {
-        Text {
-            text: root.item.label;
-            color: Theme.ok;
-            font-size: 1.1rem;
-            vertical-alignment: center;
-        }
-        Text {
-            horizontal-stretch: 1;
-            text: root.item.value;
-            color: Theme.ok;
-            font-size: 1.1rem;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            wrap: word-wrap;
-        }
-    }
-    if root.item.kind == "choice" || root.item.kind == "stepper" || root.item.kind == "toggle" || root.item.kind == "slider": HorizontalLayout {
+    if root.item.kind != "heading": HorizontalLayout {
         spacing: 1rem;
         VerticalLayout {
             alignment: center;
@@ -468,10 +384,9 @@ component PanelRow inherits VerticalLayout {
                 font-size: 1.25rem;
                 wrap: word-wrap;
             }
-            // While focused, why an option is greyed out; otherwise the hint.
-            if root.item.hint != "" || (root.item.focused && root.item.reason != ""): Text {
-                text: root.item.focused && root.item.reason != "" ? root.item.reason : root.item.hint;
-                color: root.item.focused && root.item.reason != "" ? Theme.warn : Theme.muted;
+            if root.item.hint != "": Text {
+                text: root.item.hint;
+                color: Theme.muted;
                 font-size: 0.95rem;
                 wrap: word-wrap;
             }
@@ -484,13 +399,6 @@ component PanelRow inherits VerticalLayout {
                 focused: root.item.focused;
                 picked(j) => {
                     root.option-clicked(j);
-                }
-            }
-            if root.item.kind == "stepper": StepBox {
-                value: root.item.value;
-                focused: root.item.focused;
-                step(d) => {
-                    root.step(d);
                 }
             }
             if root.item.kind == "slider": TextSlider {
@@ -520,7 +428,6 @@ component Panel inherits Rectangle {
     callback close();
     callback row-clicked(int);
     callback option-clicked(int, int);
-    callback step-clicked(int, int);
 
     background: Theme.panel;
     Rectangle {
@@ -542,10 +449,10 @@ component Panel inherits Rectangle {
             HorizontalLayout {
                 spacing: 1rem;
                 padding-bottom: 0.4rem;
-                for row[i] in root.rows: QuickButton {
-                    visible: row.kind == "quick";
-                    width: row.kind == "quick" ? (pane.width - 5.6rem) / 2 : 0;
-                    item: row;
+                // The first two rows.
+                for i in 2: QuickButton {
+                    width: (pane.width - 5.6rem) / 2;
+                    item: root.rows[i];
                     clicked => {
                         root.row-clicked(i);
                     }
@@ -565,9 +472,6 @@ component Panel inherits Rectangle {
                     }
                     option-clicked(j) => {
                         root.option-clicked(i, j);
-                    }
-                    step(d) => {
-                        root.step-clicked(i, d);
                     }
                 }
             }
@@ -1086,7 +990,8 @@ export component OnePage inherits Rectangle {
     in property <[SettingRow]> about;
     in property <bool> can-fullscreen;
     callback rename();
-    callback name-accepted(string);
+    callback name-accepted();
+    callback name-edited(string);
     callback open-panel();
     callback close-panel();
     callback toggle-hardware();
@@ -1112,7 +1017,6 @@ export component OnePage inherits Rectangle {
     callback fullscreen();
     callback row-clicked(int);
     callback option-clicked(int, int);
-    callback step-clicked(int, int);
 
     background: Theme.bg;
     property <length> side-width: root.panel-open ? min(40rem, root.width * 0.45) : 4.6rem;
@@ -1158,8 +1062,11 @@ export component OnePage inherits Rectangle {
                     rename => {
                         root.rename();
                     }
-                    accepted(t) => {
-                        root.name-accepted(t);
+                    edited(t) => {
+                        root.name-edited(t);
+                    }
+                    accepted => {
+                        root.name-accepted();
                     }
                 }
             }
@@ -1356,9 +1263,6 @@ export component OnePage inherits Rectangle {
         }
         option-clicked(i, j) => {
             root.option-clicked(i, j);
-        }
-        step-clicked(i, d) => {
-            root.step-clicked(i, d);
         }
     }
     if !root.panel-open: Strip {

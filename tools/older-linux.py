@@ -30,6 +30,8 @@ while True:
     for _ in range(count):
         _, flags, other, name, step = struct.unpack_from("<IHHII", d, a)
         version = re.fullmatch(r"GLIBC_([0-9.]+)", text(name))
+        # Such as GLIBC_ABI_DT_RELR: something the linker asked for, which older systems refuse.
+        assert version or not text(name).startswith("GLIBC_"), "needs " + text(name)
         if version and other not in required:
             struct.pack_into("<H", d, a + 4, flags | 2)  # VER_FLG_WEAK
         elif version:
@@ -38,5 +40,6 @@ while True:
     if not following:
         break
     at += following
+assert oldest <= (2, 35), "needs glibc " + ".".join(map(str, oldest)) + ", README promises 2.35"
 open(path, "wb").write(d)
 print("Runs with glibc " + ".".join(map(str, oldest)) + " or newer")

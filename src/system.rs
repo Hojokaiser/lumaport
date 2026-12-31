@@ -20,8 +20,8 @@ pub struct Checks {
     pub link: Option<(String, Ipv4Addr)>,
     /// Whether the Install button can work here (Debian, Ubuntu, Fedora and relatives).
     pub can_install: bool,
-    /// UxPlay knows `-rc` (older versions don't).
-    pub knows_rc: bool,
+    /// The UxPlay to start.
+    pub program: Option<uxplay::Program>,
     /// Windows: the package UxPlay came in, and the versions of what else is in it.
     pub package: Option<String>,
     pub contents: Vec<(&'static str, String)>,
@@ -35,18 +35,19 @@ pub fn decoders() -> (Option<bool>, Option<bool>) {
 
 /// Everything but `video` and `sound`, which `decoders` finds out.
 pub fn check() -> Checks {
-    let program = uxplay::find();
+    let program = uxplay::Program::find();
     let (package, contents) = package();
     Checks {
         package,
         contents,
-        knows_rc: program.as_ref().is_some_and(|p| uxplay::knows(p, "-rc")),
-        uxplay: program.map(|p| uxplay::version(&p).unwrap_or_default()),
+        // Only shown while UxPlay is missing.
+        can_install: program.is_none() && can_install(),
+        uxplay: program.as_ref().map(|p| p.version().to_owned()),
+        program,
         avahi: can_be_found(),
         video: None,
         sound: None,
         link: link(),
-        can_install: can_install(),
     }
 }
 
@@ -108,11 +109,6 @@ fn can_install() -> bool {
     installer().is_some() && uxplay::on_path("pkexec").is_some()
 }
 
-/// Whether everything is there that the Install button would bring.
-pub fn installed() -> bool {
-    uxplay::find().is_some() && (cfg!(unix) || can_be_found())
-}
-
 fn has_element(name: &str) -> Option<bool> {
     let tool = uxplay::on_path("gst-inspect-1.0")?;
     let status = uxplay::host(tool).args(["--exists", name]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -120,7 +116,7 @@ fn has_element(name: &str) -> Option<bool> {
 }
 
 /// The connection that carries the default route.
-fn link() -> Option<(String, Ipv4Addr)> {
+pub fn link() -> Option<(String, Ipv4Addr)> {
     #[cfg(windows)]
     let kind = crate::windows::link_kind();
     #[cfg(unix)]

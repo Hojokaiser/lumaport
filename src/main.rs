@@ -3,6 +3,15 @@
 //! LumaCast's window on top of UxPlay, which does the receiving as a separate program.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+/// Writes to the log. If nobody reads it any more (the terminal was closed), that is no reason to
+/// stop, as it would be for `eprintln!`.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 mod config;
 mod credit;
 mod parts;
@@ -16,7 +25,7 @@ mod windows;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver as Wait};
 
 use anyhow::Result;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -62,6 +71,8 @@ struct Controller {
     dir: PathBuf,
     state: RefCell<UiState>,
     running: RefCell<Option<Running>>,
+    /// Answers once every UxPlay that was told to end has ended.
+    ended: RefCell<Option<Wait<()>>>,
     /// Counts UxPlay's starts, so late messages of an ended one are ignored.
     run: Cell<u64>,
     chips: Rc<VecModel<SharedString>>,
@@ -82,11 +93,11 @@ impl Controller {
             match effect {
                 Effect::Save => {
                     if let Err(e) = self.state.borrow().cfg.save(&self.dir.join("lumaport.toml")) {
-                        eprintln!("couldn't save the settings: {e:#}");
+                        say!("couldn't save the settings: {e:#}");
                     }
                 }
-                Effect::Restart => self.start_uxplay(),
-                Effect::Check => self.check(),
+                Effect::Restart => self.restart(false),
+                Effect::Check => self.restart(true),
                 Effect::Install => self.install(),
                 Effect::FocusMain => self.window.invoke_focus_main(),
                 Effect::SetFullscreen(on) => self.window.window().set_fullscreen(on),
@@ -96,7 +107,7 @@ impl Controller {
                 Effect::LookForUpdates => self.look_for_updates(false),
                 Effect::SaveNews => {
                     if let Err(e) = self.state.borrow().news.save(&self.dir.join(NEWS)) {
-                        eprintln!("couldn't keep the versions found: {e:#}");
+                        say!("couldn't keep the versions found: {e:#}");
                     }
                 }
                 Effect::Update(tag) => self.update(tag),
@@ -106,14 +117,52 @@ impl Controller {
         self.render();
     }
 
-    /// Looks at the PC on a thread of its own, then starts UxPlay.
-    fn check(self: &Rc<Self>) {
-        std::thread::spawn(|| {
-            let checks = system::check();
+    /// Ends the UxPlay that runs, on another thread as it may take two seconds, and then does the
+    /// rest there. Its messages no longer count.
+    fn end_uxplay(&self, then: impl FnOnce() + Send + 'static) {
+        self.run.set(self.run.get() + 1);
+        let running = self.running.borrow_mut().take();
+        let (done, ended) = channel::<()>();
+        let earlier = self.ended.borrow_mut().replace(ended);
+        std::thread::spawn(move || {
+            if let Some(earlier) = earlier {
+                let _ = earlier.recv();
+            }
+            drop(running);
+            // Nothing uses UxPlay's folder now: the moment for an update that is ready.
+            let updated = system::finish_update();
+            drop(done);
+            if updated {
+                on_ui(|c| c.restart(true));
+            } else {
+                then();
+            }
+        });
+    }
+
+    /// Starts UxPlay with the current settings. `look`: looks at the PC first.
+    fn restart(self: &Rc<Self>, look: bool) {
+        let look = {
+            let mut s = self.state.borrow_mut();
+            if s.receiver == Receiver::Installing && !look {
+                return; // it starts once it is installed
+            }
+            let look = look || s.checks.is_none() || s.receiver == Receiver::Checking;
+            s.receiver = if look { Receiver::Checking } else { Receiver::Starting };
+            s.restart_due = false;
+            look
+        };
+        let run = self.run.get() + 1;
+        self.end_uxplay(move || {
+            let checks = look.then(system::check);
             on_ui(move |c| {
-                c.state.borrow_mut().checks = Some(checks);
-                c.start_uxplay();
-                c.render();
+                if c.run.get() == run {
+                    if checks.is_some() {
+                        c.state.borrow_mut().checks = checks;
+                    }
+                    c.launch();
+                    c.render();
+                }
             });
         });
     }
@@ -141,7 +190,7 @@ impl Controller {
                 if let Err(e) = result {
                     c.state.borrow_mut().notice = format!("Not installed: {e}");
                 }
-                c.check();
+                c.restart(true);
                 c.render();
             });
         });
@@ -168,33 +217,39 @@ impl Controller {
         });
     }
 
-    /// Starts UxPlay with the current settings, ending the one that runs.
-    fn start_uxplay(self: &Rc<Self>) {
-        let run = self.run.get() + 1;
-        self.run.set(run);
-        self.running.borrow_mut().take();
-        // Nothing uses UxPlay's folder now: the moment for an update that is ready.
-        if system::finish_update() {
-            self.state.borrow_mut().receiver = Receiver::Checking;
-            return self.check();
-        }
+    /// Starts UxPlay on this (the main) thread, since UxPlay ends with the thread that started it.
+    fn launch(self: &Rc<Self>) {
         let mut s = self.state.borrow_mut();
-        let Some(program) = uxplay::find().filter(|_| system::installed()) else {
+        let Some(checks) = &s.checks else { return };
+        let Some(program) = checks.program.clone() else {
             s.missing();
             drop(s);
             return self.look_at_decoders();
         };
+        let problem = if cfg!(windows) && !checks.avahi {
+            Some("LumaPort's dnssd.dll couldn't be written beside UxPlay, so devices wouldn't find this PC.".to_owned())
+        } else if s.cfg.pin && !program.knows("-pin") {
+            Some(format!("This UxPlay (version {}) can't ask for a PIN. Update it, or turn \"Ask for a PIN\" off.", program.version()))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            s.receiver = Receiver::Failed(problem);
+            drop(s);
+            return self.look_at_decoders();
+        }
         s.pin = s.cfg.pin.then(uxplay::new_pin);
         s.receiver = Receiver::Starting;
         if let Err(e) = uxplay::write_options(&s.cfg, &self.dir) {
-            eprintln!("couldn't write UxPlay's options file: {e}");
+            say!("couldn't write UxPlay's options file: {e}");
         }
-        let args = uxplay::arguments(&s.cfg, s.pin.as_deref(), &self.dir, s.checks.as_ref().is_none_or(|c| c.knows_rc));
-        let events = Arc::new(move |event: Event| {
+        let args = uxplay::arguments(&s.cfg, s.pin.as_deref(), &self.dir, &program);
+        let run = self.run.get();
+        let events = move |event: Event| {
             on_ui(move |c| {
                 if c.run.get() == run {
                     if matches!(event, Event::Exited(..)) {
-                        c.running.borrow_mut().take(); // clears up what is left of it
+                        c.end_uxplay(|| {}); // clears up what is left of it
                     }
                     let settled = matches!(event, Event::Ready | Event::Exited(..));
                     c.apply(|s| s.event(event));
@@ -203,8 +258,7 @@ impl Controller {
                     }
                 }
             })
-        });
-        // On this (the main) thread: UxPlay ends with the thread that started it.
+        };
         match Running::start(&program, &args, &self.dir, events) {
             Ok(running) => *self.running.borrow_mut() = Some(running),
             Err(e) => s.receiver = Receiver::Failed(format!("{e:#}")),
@@ -268,9 +322,9 @@ impl Controller {
         sync(&self.overview, s.overview().into_iter().map(Into::into).collect());
         let ticks = s.ticks().into_iter().map(|(label, known)| step(label, known.map_or(1, |yes| if yes { 2 } else { 0 })));
         sync(&self.ticks, ticks.collect());
-        sync(&self.details, s.details().into_iter().map(|r| setting_row(r, false)).collect());
-        sync(&self.terms, s.terms().into_iter().map(|r| setting_row(r, false)).collect());
-        sync(&self.about, s.about_rows().into_iter().map(|r| setting_row(r, false)).collect());
+        sync_rows(&self.details, s.details().into_iter().map(|r| setting_row(r, false)).collect());
+        sync_rows(&self.terms, s.terms().into_iter().map(|r| setting_row(r, false)).collect());
+        sync_rows(&self.about, s.about_rows().into_iter().map(|r| setting_row(r, false)).collect());
         w.set_components_open(s.components);
         w.set_can_look(s.can_look());
         w.set_has_update(s.has_update(VERSION.trim()));
@@ -283,18 +337,35 @@ impl Controller {
             tag: p.button.map(|(label, _)| label).unwrap_or_default().into(),
             ..setting_row(p.row, target == Target::Row(i))
         });
-        sync(&self.parts, parts.collect());
+        sync_rows(&self.parts, parts.collect());
         let rows = s.rows().into_iter().enumerate();
-        sync(&self.rows, rows.map(|(i, r)| setting_row(r, s.screen == Screen::Settings && i == s.row)).collect());
+        sync_rows(&self.rows, rows.map(|(i, r)| setting_row(r, s.screen == Screen::Settings && i == s.row)).collect());
+    }
+}
+
+/// The network can come up or change while LumaPort waits, so the page looks again now and then.
+fn watch_network(c: &Rc<Controller>) {
+    if cfg!(feature = "screenshots") {
+        return; // example data
+    }
+    let shown = c.window.window().is_visible() && !c.window.window().is_minimized();
+    let mut s = c.state.borrow_mut();
+    if !shown || !matches!(s.screen, Screen::Ready | Screen::Settings) {
+        return;
+    }
+    let Some(checks) = &mut s.checks else { return };
+    let link = system::link();
+    if checks.link != link {
+        checks.link = link;
+        drop(s);
+        c.render();
     }
 }
 
 fn setting_row(r: Row, focused: bool) -> SettingRow {
     let options = r.options.iter().enumerate().map(|(i, label)| OptionItem {
         label: (*label).into(),
-        enabled: true,
         selected: i == r.chosen,
-        ..Default::default()
     });
     SettingRow {
         kind: r.kind.into(),
@@ -308,14 +379,27 @@ fn setting_row(r: Row, focused: bool) -> SettingRow {
     }
 }
 
-/// Updates a model in place so existing UI items (and their focus) are kept.
-fn sync<T: Clone + 'static>(model: &VecModel<T>, items: Vec<T>) {
+/// `sync` for rows. Their options are lists too, which count as changed unless they are the same list.
+fn sync_rows(model: &VecModel<SettingRow>, mut rows: Vec<SettingRow>) {
+    for (i, row) in rows.iter_mut().enumerate() {
+        if let Some(old) = model.row_data(i).filter(|old| old.options.iter().eq(row.options.iter())) {
+            row.options = old.options;
+        }
+    }
+    sync(model, rows);
+}
+
+/// Updates what has changed in a model, so existing UI items (and their focus) are kept and only
+/// those are drawn again.
+fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>) {
     if model.row_count() != items.len() {
         model.set_vec(items);
         return;
     }
     for (i, item) in items.into_iter().enumerate() {
-        model.set_row_data(i, item);
+        if model.row_data(i).as_ref() != Some(&item) {
+            model.set_row_data(i, item);
+        }
     }
 }
 
@@ -338,7 +422,8 @@ fn wire(window: &AppWindow, controller: &Rc<Controller>) {
     on!(on_open_settings, |c| c.apply(|s| s.open_settings()));
     on!(on_close_settings, |c| c.apply(|s| s.close_settings()));
     on!(on_rename, |c| c.apply(|s| s.rename()));
-    on!(on_name_accepted, |c, text| c.apply(|s| s.name_entered(&text)));
+    on!(on_name_edited, |c, text| c.state.borrow_mut().typed = Some(text.into()));
+    on!(on_name_accepted, |c| c.apply(|s| s.name_entered()));
     on!(on_toggle_details, |c| c.apply(|s| s.toggle_details()));
     on!(on_disconnect, |c| c.apply(|s| s.disconnect()));
     on!(on_fix, |c| c.apply(|s| s.fix()));
@@ -354,35 +439,13 @@ fn wire(window: &AppWindow, controller: &Rc<Controller>) {
     on!(on_show_components, |c, open| c.apply(|s| s.show_components(open)));
     on!(on_look_for_updates, |c| c.apply(|s| s.choose(Target::LookForUpdates, VERSION.trim())));
     on!(on_part_clicked, |c, i| c.apply(|s| s.choose(Target::Row(index(i)), VERSION.trim())));
-    on!(on_row_clicked, |c, i| c.apply(|s| {
-        s.click_row(index(i));
-        vec![]
-    }));
-    on!(on_option_clicked, |c, i, j| c.apply(|s| {
-        s.click_option(index(i), index(j));
-        vec![]
-    }));
-}
-
-/// The installed file is compressed and unpacks itself into memory (tools/launcher.sh).
-/// Once running, the unpacked copy isn't needed any more.
-fn remove_unpacked_copy() {
-    if std::env::var_os("LUMAPORT_UNPACKED").is_none() {
-        return;
-    }
-    std::env::remove_var("LUMAPORT_UNPACKED");
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(&exe);
-        if let Some(dir) = exe.parent() {
-            let _ = std::fs::remove_dir(dir); // only works when empty
-        }
-    }
+    on!(on_row_clicked, |c, i| c.apply(|s| s.click_row(index(i))));
+    on!(on_option_clicked, |c, i, j| c.apply(|s| s.click_option(index(i), index(j))));
 }
 
 fn main() -> Result<()> {
-    remove_unpacked_copy();
     let Some(credit) = credit::credit() else {
-        eprintln!("This copy was changed. {} The real app: {}", credit::CHANGED, credit::REAL);
+        say!("This copy was changed. {} The real app: {}", credit::CHANGED, credit::REAL);
         let window = ChangedCopy::new()?;
         window.set_why(credit::CHANGED.into());
         window.set_real(credit::REAL.into());
@@ -395,7 +458,7 @@ fn main() -> Result<()> {
     let dir = config::dir()?;
     #[cfg(windows)]
     if let Err(e) = windows::write_licenses(&dir) {
-        eprintln!("couldn't write the license texts: {e}");
+        say!("couldn't write the license texts: {e}");
     }
     let cfg = Config::load(&dir.join("lumaport.toml"));
     let fullscreen = cfg.window_fullscreen;
@@ -413,6 +476,7 @@ fn main() -> Result<()> {
         dir,
         state: RefCell::new(UiState::new(cfg)),
         running: RefCell::default(),
+        ended: RefCell::default(),
         run: Cell::new(0),
         chips: Rc::default(),
         steps: Rc::default(),
@@ -437,7 +501,7 @@ fn main() -> Result<()> {
     wire(&window, &controller);
     controller.state.borrow_mut().remember(parts::News::load(&controller.dir.join(NEWS)));
     controller.render();
-    controller.check();
+    controller.restart(true);
     controller.look_if_due();
     // An app that stays open for days asks again, and so does one that was offline.
     let hourly = slint::Timer::default();
@@ -446,6 +510,16 @@ fn main() -> Result<()> {
         move || {
             if let Some(c) = weak.upgrade() {
                 c.look_if_due();
+            }
+        }
+    });
+
+    let network = slint::Timer::default();
+    network.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(5), {
+        let weak = Rc::downgrade(&controller);
+        move || {
+            if let Some(c) = weak.upgrade() {
+                watch_network(&c);
             }
         }
     });
@@ -460,8 +534,14 @@ fn main() -> Result<()> {
     }
     slint::run_event_loop()?;
     window.hide()?;
+    if controller.state.borrow_mut().take_name() {
+        controller.apply(|_| vec![Effect::Save]);
+    }
     // Ends UxPlay, so the name disappears from the devices' lists.
     controller.running.borrow_mut().take();
+    if let Some(ended) = controller.ended.borrow_mut().take() {
+        let _ = ended.recv();
+    }
     Ok(())
 }
 
@@ -487,7 +567,7 @@ mod tour {
                 sound: Some(true),
                 link: Some(("Wi-Fi".into(), [192, 0, 2, 10].into())),
                 can_install: true,
-                knows_rc: true,
+                program: None,
                 package: Some(parts::TESTED.into()),
                 contents: vec![("GStreamer", "1.28.10".into()), ("FFmpeg plugin", "1.28.10".into()), ("libplist", "2.7.0".into()), ("OpenSSL", "4.1.1".into())],
             });
@@ -553,7 +633,7 @@ mod tour {
                         png.set_color(png::ColorType::Rgba);
                         png.write_header().and_then(|mut w| w.write_image_data(shot.as_bytes())).expect("write PNG");
                     }
-                    Err(e) => eprintln!("snapshot failed: {e}"),
+                    Err(e) => say!("snapshot failed: {e}"),
                 }
             }
             let Some((_, step)) = STEPS.get(i) else {

@@ -20,7 +20,7 @@ pub fn open() {
     };
     // Waiting for it keeps no zombie; it goes on when this app closes.
     if let Err(e) = cmd.stdin(Stdio::null()).status() {
-        eprintln!("couldn't open LumaCast: {e}");
+        say!("couldn't open LumaCast: {e}");
     }
 }
 
@@ -28,7 +28,7 @@ pub fn open() {
 #[cfg(unix)]
 pub fn browse(page: &str) {
     if let Err(e) = host("xdg-open").arg(page).stdin(Stdio::null()).status() {
-        eprintln!("couldn't open {page}: {e}");
+        say!("couldn't open {page}: {e}");
     }
 }
 
@@ -57,7 +57,7 @@ pub fn open() {
         .or_else(|| std::env::current_exe().ok().and_then(|me| beside(&me, ".exe")));
     let Some(file) = file else { return browse(PAGE) };
     if let Err(e) = Command::new(file).stdin(Stdio::null()).spawn() {
-        eprintln!("couldn't open LumaCast: {e}");
+        say!("couldn't open LumaCast: {e}");
     }
 }
 
@@ -67,7 +67,7 @@ pub fn browse(page: &str) {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let rundll = Path::new(&root).join(r"System32\rundll32.exe");
     if let Err(e) = Command::new(rundll).args(["url.dll,FileProtocolHandler", page]).spawn() {
-        eprintln!("couldn't open {page}: {e}");
+        say!("couldn't open {page}: {e}");
     }
 }
 

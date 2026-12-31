@@ -169,6 +169,8 @@ pub struct UiState {
     pub focus: Focus,
     pub row: usize,
     pub editing: bool,
+    /// What has been typed as the new name so far.
+    pub typed: Option<String>,
     pub about: bool,
     /// The Components page is open, and which of its buttons the keys are on.
     pub components: bool,
@@ -192,7 +194,7 @@ pub struct UiState {
     /// The settings when the panel was opened.
     before: Option<Config>,
     /// Settings changed while a device connected: start again once it leaves.
-    restart_due: bool,
+    pub restart_due: bool,
 }
 
 impl UiState {
@@ -205,6 +207,7 @@ impl UiState {
             focus: Focus::Panel,
             row: 0,
             editing: false,
+            typed: None,
             about: false,
             components: false,
             target: 0,
@@ -255,11 +258,12 @@ impl UiState {
             Event::PictureEnded => self.picture = false,
             Event::Disconnected => {
                 self.end_beam("Disconnected");
-                if std::mem::take(&mut self.restart_due) {
-                    return vec![Effect::Restart];
-                }
+                return self.restart_if_due();
             }
-            Event::Lost => self.end_beam("The connection to the device was lost"),
+            Event::Lost => {
+                self.end_beam("The connection to the device was lost");
+                return self.restart_if_due();
+            }
             Event::Exited(error, ran) => {
                 self.end_beam("");
                 // Closing the picture's window ends UxPlay; be ready for the next beam.
@@ -272,11 +276,16 @@ impl UiState {
         vec![]
     }
 
+    fn restart_if_due(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.restart_due).then_some(Effect::Restart).into_iter().collect()
+    }
+
     fn end_beam(&mut self, notice: &str) {
         if matches!(self.screen, Screen::Connecting | Screen::Beaming) {
             self.screen = Screen::Ready;
             self.notice = notice.into();
         }
+        self.source.clear();
         self.pin_wanted = false;
         self.picture = false;
         self.sound = false;
@@ -285,19 +294,16 @@ impl UiState {
     /// Goes from the page to a device's screen. Changed settings are kept, and used from the
     /// next start on: starting again now would end the beam.
     fn leave_page(&mut self, to: Screen) -> Vec<Effect> {
-        let old = self.before.take();
-        let changed = old.as_ref().is_some_and(|old| *old != self.cfg);
-        self.restart_due |= old.is_some_and(|old| self.cfg.needs_restart(&old));
-        self.editing = false;
+        let renamed = self.take_name();
+        self.restart_due |= renamed || self.before.take().is_some_and(|old| self.cfg.needs_restart(&old));
+        if self.source.is_empty() {
+            self.source = "Your device".into(); // older versions of UxPlay don't say its name
+        }
         self.about = false;
         self.components = false;
         self.notice.clear();
         self.screen = to;
-        if changed {
-            vec![Effect::Save, Effect::FocusMain]
-        } else {
-            vec![Effect::FocusMain]
-        }
+        if renamed { vec![Effect::Save, Effect::FocusMain] } else { vec![Effect::FocusMain] }
     }
 
     pub fn disconnect(&mut self) -> Vec<Effect> {
@@ -515,31 +521,25 @@ impl UiState {
     }
 
     pub fn open_settings(&mut self) -> Vec<Effect> {
-        self.cancel_rename();
         self.before = Some(self.cfg.clone());
+        let renamed = self.take_name();
         self.row = 0;
         self.screen = Screen::Settings;
-        vec![Effect::FocusMain]
+        if renamed { vec![Effect::Save, Effect::FocusMain] } else { vec![Effect::FocusMain] }
     }
 
-    /// Changed settings are saved, and UxPlay starts again if it needs to know them.
+    /// UxPlay starts again if it needs to know what was changed.
     pub fn close_settings(&mut self) -> Vec<Effect> {
         self.screen = Screen::Ready;
         self.focus = Focus::Panel;
-        match self.before.take() {
-            Some(old) if old != self.cfg => {
-                let mut fx = vec![Effect::Save];
-                if self.cfg.needs_restart(&old) {
-                    fx.push(Effect::Restart);
-                }
-                fx
-            }
-            _ => vec![],
-        }
+        let renamed = self.take_name();
+        let restart = self.before.take().is_some_and(|old| self.cfg.needs_restart(&old));
+        renamed.then_some(Effect::Save).into_iter().chain(restart.then_some(Effect::Restart)).collect()
     }
 
-    pub fn click_row(&mut self, index: usize) {
-        let Some(id) = self.rows().get(index).map(|r| r.id) else { return };
+    /// Every change is saved at once, so none is lost however the app ends.
+    pub fn click_row(&mut self, index: usize) -> Vec<Effect> {
+        let Some(id) = self.rows().get(index).map(|r| r.id) else { return vec![] };
         let c = &mut self.cfg;
         match id {
             RowId::Pin => c.pin = !c.pin,
@@ -549,22 +549,25 @@ impl UiState {
             RowId::PictureFullscreen => c.picture_fullscreen = !c.picture_fullscreen,
             RowId::InStep => c.in_step = !c.in_step,
             RowId::Software => c.software_decoding = !c.software_decoding,
-            _ => return,
+            _ => return vec![],
         }
         self.row = index;
+        vec![Effect::Save]
     }
 
-    pub fn click_option(&mut self, index: usize, option: usize) {
-        let Some(id) = self.rows().get(index).map(|r| r.id) else { return };
+    pub fn click_option(&mut self, index: usize, option: usize) -> Vec<Effect> {
+        let Some(id) = self.rows().get(index).map(|r| r.id) else { return vec![] };
+        let old = self.cfg.clone();
         let c = &mut self.cfg;
         match id {
             RowId::Resolution => c.resolution = [Resolution::Hd, Resolution::FullHd, Resolution::Uhd][option.min(2)],
             RowId::Fps => c.fps = [30, 60][option.min(1)],
             RowId::Output => c.output = [Output::Standard, Output::OpenGl, Output::Automatic][option.min(2)],
             RowId::TextSize => c.text_size = [TextSize::Small, TextSize::Medium, TextSize::Large][option.min(2)],
-            _ => return,
+            _ => return vec![],
         }
         self.row = index;
+        if self.cfg == old { vec![] } else { vec![Effect::Save] }
     }
 
     // ------------------------------------------------------------ components
@@ -760,25 +763,33 @@ impl UiState {
     pub fn rename(&mut self) -> Vec<Effect> {
         self.focus = Focus::Name;
         self.editing = true;
+        self.typed = None;
         vec![]
     }
 
-    pub fn cancel_rename(&mut self) {
+    /// Ends the typing and takes the name; true if it is a new one.
+    pub fn take_name(&mut self) -> bool {
+        let typed = self.typed.take().filter(|_| std::mem::take(&mut self.editing));
         self.editing = false;
-    }
-
-    pub fn name_entered(&mut self, text: &str) -> Vec<Effect> {
-        self.editing = false;
-        match clean_name(text) {
+        match typed.and_then(|t| clean_name(&t)) {
             Some(name) if name != self.cfg.name => {
                 self.cfg.name = name;
-                // With the panel open, closing it saves and starts again.
-                if self.before.is_some() {
-                    return vec![Effect::FocusMain];
-                }
-                vec![Effect::FocusMain, Effect::Save, Effect::Restart]
+                true
             }
-            _ => vec![Effect::FocusMain],
+            _ => false,
+        }
+    }
+
+    /// Enter was pressed, or something else was clicked.
+    pub fn name_entered(&mut self) -> Vec<Effect> {
+        if !self.editing {
+            return vec![];
+        }
+        match (self.take_name(), &self.before) {
+            (false, _) => vec![Effect::FocusMain],
+            // With the panel open, closing it starts UxPlay again.
+            (true, Some(_)) => vec![Effect::FocusMain, Effect::Save],
+            (true, None) => vec![Effect::FocusMain, Effect::Save, Effect::Restart],
         }
     }
 
@@ -820,13 +831,14 @@ impl UiState {
         }
         if self.editing {
             if key == Key::Back {
-                self.cancel_rename();
+                self.editing = false;
                 return vec![Effect::FocusMain];
             }
             return vec![];
         }
         match self.screen {
-            Screen::Connecting | Screen::Beaming if matches!(key, Key::Enter) => self.disconnect(),
+            Screen::Connecting | Screen::Beaming if key == Key::Enter => self.disconnect(),
+            Screen::Connecting if key == Key::Back => self.disconnect(),
             Screen::Connecting | Screen::Beaming => vec![],
             Screen::Ready => self.page_key(key),
             Screen::Settings => self.settings_key(key),
@@ -841,7 +853,8 @@ impl UiState {
             (Key::Up, Focus::Coffee) => self.focus = Focus::Sister,
             (Key::Up, Focus::Sister) if fix => self.focus = Focus::Fix,
             (Key::Up, Focus::Fix | Focus::Sister) => self.focus = Focus::Name,
-            (Key::Up, _) => self.focus = if self.focus == Focus::Name { Focus::Bar } else { Focus::Name },
+            (Key::Up, Focus::Name | Focus::Bar) => self.focus = Focus::Bar,
+            (Key::Up, Focus::Panel) => self.focus = Focus::Name,
             (Key::Down, Focus::Bar) => self.focus = Focus::Name,
             (Key::Down, Focus::Name) if fix => self.focus = Focus::Fix,
             (Key::Down, Focus::Name | Focus::Fix) => self.focus = Focus::Sister,
@@ -876,12 +889,12 @@ impl UiState {
             Key::Up => self.row = (0..self.row).rev().find(|&i| rows[i].id != RowId::None).unwrap_or(self.row),
             Key::Down => self.row = (self.row + 1..rows.len()).find(|&i| rows[i].id != RowId::None).unwrap_or(self.row),
             Key::Left | Key::Right if current.kind == "quick" => self.row = (key == Key::Right) as usize,
-            Key::Enter if !current.options.is_empty() => self.click_option(self.row, (current.chosen + 1) % current.options.len()),
-            Key::Left if !current.options.is_empty() => self.click_option(self.row, current.chosen.saturating_sub(1)),
+            Key::Enter if !current.options.is_empty() => return self.click_option(self.row, (current.chosen + 1) % current.options.len()),
+            Key::Left if !current.options.is_empty() => return self.click_option(self.row, current.chosen.saturating_sub(1)),
             Key::Right if !current.options.is_empty() => {
-                self.click_option(self.row, (current.chosen + 1).min(current.options.len() - 1))
+                return self.click_option(self.row, (current.chosen + 1).min(current.options.len() - 1));
             }
-            _ => self.click_row(self.row),
+            _ => return self.click_row(self.row),
         }
         vec![]
     }
@@ -962,12 +975,16 @@ mod tests {
     }
 
     #[test]
-    fn settings_apply_when_the_panel_closes() {
+    fn settings_are_saved_at_once_and_apply_when_the_panel_closes() {
         let mut s = ready();
         s.open_settings();
-        s.key(Key::Enter, "2026.1.1.1.1"); // PIN
-        assert_eq!(s.key(Key::Back, "2026.1.1.1.1"), [Effect::Save, Effect::Restart]);
+        assert_eq!(s.key(Key::Enter, "2026.1.1.1.1"), [Effect::Save]); // PIN
+        assert_eq!(s.key(Key::Back, "2026.1.1.1.1"), [Effect::Restart]);
         assert!(s.cfg.pin);
+        s.open_settings();
+        assert_eq!(s.click_option(s.rows().len() - 1, 2), [Effect::Save]); // text size
+        assert!(s.click_option(s.rows().len() - 1, 2).is_empty(), "nothing new");
+        assert!(s.close_settings().is_empty(), "UxPlay needn't know");
         s.open_settings();
         assert!(s.close_settings().is_empty());
     }
@@ -976,13 +993,52 @@ mod tests {
     fn a_beam_during_settings_saves_without_ending_it() {
         let mut s = ready();
         s.open_settings();
-        s.click_row(1); // Sound
+        assert_eq!(s.click_row(1), [Effect::Save]); // Sound
         assert!(!s.cfg.sound);
-        let fx = s.event(Event::Connecting("Mac".into()));
-        assert!(fx.contains(&Effect::Save) && !fx.contains(&Effect::Restart));
+        assert!(!s.event(Event::Connecting("Mac".into())).contains(&Effect::Restart));
         assert_eq!(s.screen, Screen::Connecting);
-        assert_eq!(s.event(Event::Disconnected), [Effect::Restart]);
+        // Also when the connection breaks off.
+        assert_eq!(s.event(Event::Lost), [Effect::Restart]);
         assert!(s.event(Event::Disconnected).is_empty());
+    }
+
+    #[test]
+    fn a_typed_name_is_kept_unless_escape_is_pressed() {
+        let typing = |text: &str| {
+            let mut s = ready();
+            s.rename();
+            s.typed = Some(text.into());
+            s
+        };
+        let mut s = typing("Den");
+        assert_eq!(s.name_entered(), [Effect::FocusMain, Effect::Save, Effect::Restart]);
+        assert_eq!((s.cfg.name.as_str(), s.editing), ("Den", false));
+        assert!(s.name_entered().is_empty(), "leaving the field after Enter changes nothing");
+        // Opening the settings keeps it; closing them makes it known.
+        let mut s = typing("Den");
+        assert!(s.open_settings().contains(&Effect::Save));
+        assert_eq!(s.close_settings(), [Effect::Restart]);
+        // So does a device that connects meanwhile.
+        let mut s = typing("Den");
+        assert!(s.event(Event::Connecting("Mac".into())).contains(&Effect::Save));
+        assert_eq!(s.event(Event::Disconnected), [Effect::Restart]);
+        let mut s = typing("Den");
+        s.key(Key::Back, "2026.1.1.1.1");
+        assert!(!s.take_name() && s.cfg.name != "Den");
+    }
+
+    #[test]
+    fn a_device_without_a_name_and_the_way_out() {
+        let mut s = ready();
+        s.event(Event::Sound); // UxPlay 1.46 doesn't say who connects
+        assert_eq!((s.screen, s.source.as_str()), (Screen::Beaming, "Your device"));
+        s.event(Event::Disconnected);
+        s.event(Event::Connecting("Mac".into()));
+        assert_eq!(s.source, "Mac");
+        assert_eq!(s.key(Key::Back, "2026.1.1.1.1"), [Effect::Restart], "Escape cancels");
+        s.focus = Focus::Bar;
+        s.key(Key::Up, "2026.1.1.1.1");
+        assert_eq!(s.focus, Focus::Bar);
     }
 
     #[test]

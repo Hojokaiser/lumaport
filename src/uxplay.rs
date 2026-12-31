@@ -2,10 +2,10 @@
 //!
 //! UxPlay (GPLv3) does the receiving and draws the picture in its own window. It has no
 //! interface for other programs, so its log lines tell when a device connects and leaves.
-//! They are the ones of UxPlay 1.73; an unknown line is ignored.
+//! They are the ones of UxPlay 1.46 to 1.73; an unknown line is ignored.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -95,19 +94,49 @@ impl Parser {
         }
         if let Some(error) = line.strip_prefix("*** ERROR: ") {
             self.last_error = Some(error.trim_start_matches("*** ").trim().to_owned());
-        } else if line.starts_with("GStreamer error") || line.starts_with("Required gstreamer") || line.starts_with("invalid") {
+        } else if line.contains("error") || line.starts_with("Required gstreamer") || line.starts_with("invalid") {
             self.last_error = Some(line.to_owned());
         }
         None
     }
 }
 
-/// The program: `$LUMAPORT_UXPLAY`, or `uxplay` on the PATH (Windows: the downloaded one).
-pub fn find() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LUMAPORT_UXPLAY") {
-        return Some(PathBuf::from(path)).filter(|p| p.is_file());
+/// A UxPlay on this PC. Linux distributions carry versions from 1.46 to today's, and each stops at
+/// an option it doesn't know, so it is asked first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Program {
+    path: PathBuf,
+    /// Its help, which lists its options; empty if there was none to read.
+    help: String,
+    /// Makes its lines arrive one by one.
+    stdbuf: Option<PathBuf>,
+}
+
+impl Program {
+    /// `$LUMAPORT_UXPLAY`, or `uxplay` on the PATH (Windows: the downloaded one).
+    pub fn find() -> Option<Program> {
+        let path = match std::env::var_os("LUMAPORT_UXPLAY") {
+            Some(path) => Some(PathBuf::from(path)).filter(|p| p.is_file()),
+            None => on_path("uxplay"),
+        };
+        path.map(Program::at)
     }
-    on_path("uxplay")
+
+    pub fn at(path: PathBuf) -> Program {
+        let help = host(&path).arg("-h").stdin(Stdio::null()).output().map(|out| [out.stdout, out.stderr].concat()).unwrap_or_default();
+        Program { path, help: String::from_utf8_lossy(&help).into_owned(), stdbuf: on_path("stdbuf") }
+    }
+
+    /// "1.73.2"; "" if it doesn't say. The help begins with "UxPlay 1.73.2: An open-source ...".
+    pub fn version(&self) -> &str {
+        self.help.lines().find_map(|l| l.strip_prefix("UxPlay ")?.split(':').next()).unwrap_or_default()
+    }
+
+    pub fn knows(&self, option: &str) -> bool {
+        // The text may follow without a space: "-pin[xxxx]Use a 4-digit pin code".
+        let is = |line: &str| line.strip_prefix(option).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric()));
+        self.help.is_empty() || self.help.lines().any(is)
+    }
 }
 
 #[cfg(windows)]
@@ -136,22 +165,6 @@ pub fn on_path(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
 }
 
-/// "1.73.2", from `uxplay -v`.
-pub fn version(program: &Path) -> Option<String> {
-    let out = host(program).arg("-v").stdin(Stdio::null()).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let rest = &text[text.find("UxPlay version ")? + 15..];
-    Some(rest.split([';', ' ', '\n']).next()?.to_owned())
-}
-
-/// Whether this UxPlay knows an option; older versions stop at one they don't know.
-pub fn knows(program: &Path, option: &str) -> bool {
-    host(program).arg("-h").stdin(Stdio::null()).output().is_ok_and(|out| {
-        let help = [out.stdout, out.stderr].concat();
-        String::from_utf8_lossy(&help).lines().any(|l| l.split_whitespace().next() == Some(option))
-    })
-}
-
 /// Writes LumaPort's options file for UxPlay, so nothing but LumaPort decides its options.
 /// On Windows it holds the name: UxPlay refuses letters like "ü" on the command line there.
 pub fn write_options(cfg: &Config, dir: &Path) -> std::io::Result<()> {
@@ -168,23 +181,29 @@ fn name_option(name: &str) -> String {
 }
 
 /// UxPlay's options for these settings. `dir` holds LumaPort's own files.
-pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, knows_rc: bool) -> Vec<String> {
+pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, uxplay: &Program) -> Vec<String> {
     // Windows: UxPlay starts in that folder, so a user name with "ü" isn't in the options.
     let file = |name: &str| if cfg!(windows) { name.to_owned() } else { dir.join(name).to_string_lossy().into_owned() };
-    // -rc: LumaPort's (empty) options file, so a ~/.uxplayrc can't change what the window shows.
-    let mut args: Vec<String> = if knows_rc { vec!["-rc".into(), file("uxplayrc")] } else { vec![] };
+    let mut args = vec![];
     let mut add = |items: &[&str]| args.extend(items.iter().map(|s| s.to_string()));
+    // LumaPort's (empty) options file, so a ~/.uxplayrc can't change what the window shows.
+    if uxplay.knows("-rc") {
+        add(&["-rc", &file("uxplayrc")]);
+    }
     if !cfg!(windows) {
         add(&["-n", &cfg.name]);
     }
-    add(&["-nh", "-key", &file("key.pem")]);
+    add(&["-nh"]);
+    if uxplay.knows("-key") {
+        add(&["-key", &file("key.pem")]);
+    }
     let size = match cfg.resolution {
         Resolution::Hd => "1280x720",
-        Resolution::FullHd => "1920x1080",
-        Resolution::Uhd => {
+        Resolution::Uhd if uxplay.knows("-h265") => {
             add(&["-h265"]);
             "3840x2160"
         }
+        _ => "1920x1080",
     };
     add(&["-s", &format!("{size}@{}", cfg.fps), "-fps", &cfg.fps.to_string()]);
     if let Some(pin) = pin {
@@ -194,7 +213,7 @@ pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, knows_rc: bool) ->
     if !cfg.sound {
         add(&["-as", "0"]);
     }
-    if !cfg.in_step {
+    if !cfg.in_step && uxplay.knows("-vsync") {
         add(&["-vsync", "no"]);
     }
     if cfg.fixed_ports {
@@ -209,7 +228,7 @@ pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, knows_rc: bool) ->
         Output::OpenGl => add(&["-vs", other]),
         Output::Automatic => {}
     }
-    if cfg.picture_fullscreen {
+    if cfg.picture_fullscreen && uxplay.knows("-fs") {
         add(&["-fs"]);
     }
     args
@@ -234,16 +253,16 @@ pub struct Running {
 
 impl Running {
     /// Call from a thread that lives as long as the app: UxPlay ends with that thread.
-    pub fn start(program: &Path, args: &[String], dir: &Path, events: Arc<dyn Fn(Event) + Send + Sync>) -> Result<Running> {
+    pub fn start(uxplay: &Program, args: &[String], dir: &Path, events: impl Fn(Event) + Send + 'static) -> Result<Running> {
         // Written to a pipe, UxPlay's lines would arrive in blocks; stdbuf makes them come singly.
         // On Windows (where there is no stdbuf) UxPlay sees to that itself.
-        let mut cmd = match on_path("stdbuf") {
+        let mut cmd = match &uxplay.stdbuf {
             Some(stdbuf) => {
                 let mut cmd = host(stdbuf);
-                cmd.args(["-oL", "-eL"]).arg(program);
+                cmd.args(["-oL", "-eL"]).arg(&uxplay.path);
                 cmd
             }
-            None => host(program),
+            None => host(&uxplay.path),
         };
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if cfg!(windows) {
@@ -265,10 +284,8 @@ impl Running {
                 Ok(())
             });
         }
-        #[cfg(windows)]
-        crate::windows::can_be_found(); // Puts dnssd.dll in place if UxPlay has only just come.
         let started = Instant::now();
-        let mut child = cmd.spawn().with_context(|| format!("can't start {}", program.display()))?;
+        let mut child = cmd.spawn().with_context(|| format!("can't start {}", uxplay.path.display()))?;
         #[cfg(windows)]
         let _job = crate::windows::Job::with(&child);
         let (lines, received) = channel();
@@ -278,7 +295,7 @@ impl Running {
             let mut parser = Parser::default();
             // Ends when both pipes are closed, which is when UxPlay has ended.
             for line in received {
-                eprintln!("uxplay: {line}");
+                say!("uxplay: {line}");
                 if let Some(event) = parser.line(&line) {
                     events(event);
                 }
@@ -295,8 +312,18 @@ impl Running {
 
 fn read_lines(from: impl Read + Send + 'static, to: Sender<String>) {
     std::thread::spawn(move || {
-        for line in BufReader::new(from).split(b'\n').map_while(Result::ok) {
-            if to.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+        let mut line = vec![];
+        for byte in BufReader::new(from).bytes().map_while(Result::ok).chain([b'\n']) {
+            // While music plays, UxPlay writes its progress over and over into one line that ends with "\r".
+            if byte != b'\n' && byte != b'\r' {
+                if line.len() < 2000 {
+                    line.push(byte);
+                }
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line).into_owned();
+            line.clear();
+            if !text.is_empty() && !text.starts_with("audio progress") && to.send(text).is_err() {
                 break;
             }
         }
@@ -369,6 +396,8 @@ mod tests {
     #[test]
     fn keeps_the_last_error() {
         let mut p = Parser::default();
+        p.line("uxplay: error while loading shared libraries: libplist-2.0.so.4: cannot open shared object file");
+        assert!(p.last_error.as_ref().unwrap().contains("libplist"));
         p.line("*** ERROR: No DNS-SD Server found (DNSServiceRegister call returned kDNSServiceErr_Unknown)");
         assert!(p.last_error.unwrap().starts_with("No DNS-SD Server found"));
     }
@@ -383,11 +412,34 @@ mod tests {
     #[cfg(unix)]
     fn options_match_the_settings() {
         let cfg = Config { name: "Den".into(), sound: false, ..Config::default() };
-        let args = arguments(&cfg, Some("4321"), Path::new("/x"), true).join(" ");
+        let args = arguments(&cfg, Some("4321"), Path::new("/x"), &Program::default()).join(" ");
         assert_eq!(
             args,
             "-rc /x/uxplayrc -n Den -nh -key /x/key.pem -s 1920x1080@60 -fps 60 -pin 4321 -reg /x/devices -as 0 -vs xvimagesink"
         );
+    }
+
+    /// With lines from the help of UxPlay 1.46 (Ubuntu 22.04) and 1.68.2 (Ubuntu 24.04).
+    #[test]
+    #[cfg(unix)]
+    fn old_versions_get_only_options_they_know() {
+        let with = |help: &str| Program { help: help.into(), ..Program::default() };
+        let old = with("UxPlay 1.46: An open-source AirPlay mirroring server based on RPiPlay\nUsage: uxplay [-n name]\n-nh       Do not add\n-p n      Use\n");
+        assert_eq!(old.version(), "1.46");
+        let cfg = Config { name: "Den".into(), resolution: Resolution::Uhd, in_step: false, picture_fullscreen: true, ..Config::default() };
+        assert_eq!(arguments(&cfg, None, Path::new("/x"), &old).join(" "), "-n Den -nh -s 1920x1080@60 -fps 60 -vs xvimagesink");
+        let newer = with("UxPlay 1.68.2: x\n-pin[xxxx]Use a 4-digit pin code\n-key [fn] Store\n-vsync no Switch off\n");
+        assert!(["-pin", "-key", "-vsync"].iter().all(|o| newer.knows(o)) && !["-rc", "-h265", "-p", "-v"].iter().any(|o| newer.knows(o)));
+        assert!(with("").knows("-key"), "without a help it is taken for a new one");
+    }
+
+    #[test]
+    fn music_progress_neither_piles_up_nor_hides_a_message() {
+        let (to, lines) = channel();
+        let log = format!("{}Connection closed on socket 21\n{}\r\nlast", "audio progress (min:sec):   0:01\r".repeat(3), "x".repeat(9000));
+        read_lines(std::io::Cursor::new(log), to);
+        let lines: Vec<String> = lines.into_iter().collect();
+        assert_eq!((lines.len(), lines[0].as_str(), lines[1].len(), lines[2].as_str()), (3, "Connection closed on socket 21", 2000, "last"));
     }
 
     #[test]

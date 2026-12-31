@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { SettingRow, OptionItem, StepItem } from "types.slint";
+import { SettingRow, StepItem } from "types.slint";
 import { Pill } from "widgets.slint";
 
 // ---------------------------------------------------------------- Ready
@@ -181,36 +181,7 @@ export component BeamingScreen inherits Rectangle {
 
 export component SettingRowView inherits VerticalLayout {
     in property <SettingRow> item;
-    in property <bool> editing;
-    callback activate();
-    callback option-clicked(int);
-    callback step(int);
-    callback name-accepted(string);
 
-    if root.item.kind == "card": Rectangle {
-        border-radius: 1.2rem;
-        background: Theme.panel;
-        border-width: 1px;
-        border-color: Theme.line;
-        VerticalLayout {
-            padding: 1.3rem;
-            padding-left: 1.6rem;
-            padding-right: 1.6rem;
-            spacing: 0.3rem;
-            Text {
-                text: root.item.label;
-                color: Theme.fg;
-                font-size: 1.25rem;
-                font-weight: 700;
-            }
-            Text {
-                text: root.item.value;
-                color: Theme.muted;
-                font-size: 1.2rem;
-                wrap: word-wrap;
-            }
-        }
-    }
     if root.item.kind == "note": Text {
         text: root.item.value;
         color: Theme.muted;

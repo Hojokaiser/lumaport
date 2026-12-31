@@ -45,7 +45,7 @@ impl News {
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        Ok(std::fs::write(path, toml::to_string(self)?)?)
+        crate::config::write(path, &toml::to_string(self)?)
     }
 
     /// A day has passed, or the clock was set back.

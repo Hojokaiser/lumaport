@@ -111,10 +111,10 @@ mod windows_setup {
                 }
             }
         }
+        message("LumaPort is removed.", MB_OK | MB_ICONINFORMATION);
         // This program runs from the folder, so the folder goes a moment after it closes.
         let script = format!("ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display());
         let _ = std::process::Command::new("cmd.exe").args(["/c", &script]).creation_flags(CREATE_NO_WINDOW).spawn();
-        message("LumaPort is removed.", MB_OK | MB_ICONINFORMATION);
         Ok(())
     }
 

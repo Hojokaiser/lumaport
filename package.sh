@@ -34,14 +34,14 @@ licenses "$app/files/share/licenses/$id"
 # org.freedesktop.Flatpak: UxPlay is a program of the PC, outside the sandbox. LumaPort starts it
 # there, and installs it there if the user agrees.
 flatpak build-finish "$app" --command=lumaport --share=network --share=ipc \
-    --socket=wayland --socket=fallback-x11 --device=dri --talk-name=org.freedesktop.Flatpak
+    --socket=wayland --socket=fallback-x11 --talk-name=org.freedesktop.Flatpak
 flatpak build-export "$work/repo" "$app" stable
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
     "$work/repo" "dist/lumaport-$version.flatpak" $id stable
 
 # ---- AppImage
 app=$work/AppDir
-install -Dm755 "${PROGRAM:-$PWD/LumaPort-Build/release/lumaport}" "$app/AppRun"
+install -Dm755 dist/lumaport "$app/AppRun"
 install -m644 ui/icons/lumaport.svg packaging/lumaport.desktop "$app/"
 licenses "$app/usr/share/licenses/lumaport"
 ARCH=x86_64 "$appimagetool" --appimage-extract-and-run --no-appstream --comp zstd \

@@ -104,7 +104,8 @@ export component AppWindow inherits Window {
     callback answer(bool);
     callback row-clicked(int);
     callback option-clicked(int, int);
-    callback name-accepted(string);
+    callback name-accepted();
+    callback name-edited(string);
 
     public function focus-main() {
         main.focus();
@@ -113,12 +114,18 @@ export component AppWindow inherits Window {
     forward-focus: main;
 
     main := FocusScope {
+        // A click beside the name while it is typed: that's the name then.
+        focus-gained(reason) => {
+            if (reason == FocusReason.pointer-click && root.editing-name) {
+                root.name-accepted();
+            }
+        }
         key-pressed(event) => {
-            if (event.text == Key.UpArrow) {
+            if (event.text == Key.UpArrow || event.text == Key.Backtab) {
                 root.key("up");
                 return accept;
             }
-            if (event.text == Key.DownArrow) {
+            if (event.text == Key.DownArrow || event.text == Key.Tab) {
                 root.key("down");
                 return accept;
             }
@@ -181,7 +188,8 @@ export component AppWindow inherits Window {
             part-clicked(i) => { root.part-clicked(i); }
             can-fullscreen: true;
             rename => { root.rename(); }
-            name-accepted(t) => { root.name-accepted(t); }
+            name-accepted => { root.name-accepted(); }
+            name-edited(t) => { root.name-edited(t); }
             open-panel => { root.open-settings(); }
             close-panel => { root.close-settings(); }
             toggle-hardware => { root.toggle-details(); }

@@ -1,6 +1,7 @@
 //! Settings, kept in `~/.config/lumaport/lumaport.toml` (Windows: `%LOCALAPPDATA%\LumaPort`,
 //! or inside the app's own folder in the PortableApps.com version).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -95,7 +96,7 @@ impl Config {
     pub fn load(path: &Path) -> Config {
         let mut cfg: Config = match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-                eprintln!("{}: {e}; using the default settings", path.display());
+                say!("{}: {e}; using the default settings", path.display());
                 Config::default()
             }),
             Err(_) => Config::default().gentle(std::thread::available_parallelism().map_or(1, |n| n.get())),
@@ -117,8 +118,15 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, toml::to_string_pretty(self)?).with_context(|| path.display().to_string())
+        write(path, &toml::to_string_pretty(self)?)
     }
+}
+
+/// Replaces a file in one go, so that it is never empty or half there, not even after a power cut.
+pub fn write(path: &Path, text: &str) -> Result<()> {
+    let new = path.with_extension("new");
+    let written = std::fs::File::create(&new).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()));
+    written.and_then(|()| std::fs::rename(&new, path)).with_context(|| path.display().to_string())
 }
 
 /// Settings from when the app was called LumaBeam move along.
