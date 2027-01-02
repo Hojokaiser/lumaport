@@ -15,10 +15,12 @@ flatpak run --user --filesystem="$here" --filesystem="$cache" --filesystem="$tar
     . '$cache/tools/env.sh'; export CARGO_TARGET_DIR='$target' CARGO_NET_OFFLINE=true RUSTC_WRAPPER='$here/tools/rustc-small.sh'
     cd '$here' && $1"
 }
-# dnssd.dll goes into lumaport.exe, see src/windows.rs.
+# dnssd.dll and the plugin with the video decoders go into lumaport.exe, see src/windows.rs.
 sdk "cargo test --release --locked --manifest-path packaging/windows/dnssd/Cargo.toml
-    cargo build --release --locked --target x86_64-pc-windows-gnu --manifest-path packaging/windows/dnssd/Cargo.toml"
-sdk "export LUMAPORT_DNSSD='$target/x86_64-pc-windows-gnu/release/dnssd.dll'; cargo ${LUMAPORT_CARGO:-build} --release --target x86_64-pc-windows-gnu ${LUMAPORT_LOCKED---locked}"
+    for i in dnssd video; do
+        cargo build --release --locked --target x86_64-pc-windows-gnu --manifest-path packaging/windows/\$i/Cargo.toml || exit
+    done"
+sdk "export LUMAPORT_DNSSD='$target/x86_64-pc-windows-gnu/release/dnssd.dll' LUMAPORT_VIDEO='$target/x86_64-pc-windows-gnu/release/gstlumaport.dll'; cargo ${LUMAPORT_CARGO:-build} --release --target x86_64-pc-windows-gnu ${LUMAPORT_LOCKED---locked}"
 [ -z "${LUMAPORT_CARGO:-}" ] || exit 0
 out=$target/x86_64-pc-windows-gnu/release/lumaport.exe
 sdk "LUMAPORT_EXE='$out' cargo build --release --locked --target x86_64-pc-windows-gnu --manifest-path packaging/windows/setup/Cargo.toml"

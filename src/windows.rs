@@ -3,12 +3,23 @@
 //! UxPlay's own project offers no Windows program. After a yes, LumaPort downloads a build of it
 //! made by someone else, straight from their page, and checks that the file is the one they made.
 
+/// Microsoft's and Cisco's decoders, which also run inside UxPlay (packaging/windows/video).
+#[path = "../packaging/windows/video/src/decoder.rs"]
+#[allow(dead_code)]
+mod decoder;
+
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use crate::parts::{self, Latest, FOLDER, TAG_FILE};
+use crate::system::{has_element, Codecs, H264};
+use decoder::Codec;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry2, MIB_IF_ROW2};
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCryptHash, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
@@ -100,21 +111,219 @@ pub fn can_be_found() -> bool {
     std::fs::read(&ours).is_ok_and(|old| old == dll) || std::fs::write(&ours, dll).is_ok()
 }
 
+// ------------------------------------------------------------ video decoders
+
+/// `lumaport.exe --check-video <h264|h265> <decoder>`: tries one out and prints its version.
+pub const CHECK_VIDEO: &str = "--check-video";
+
+/// The other side of `try_out`. Returns the exit code.
+pub fn check_video(args: &[OsString]) -> i32 {
+    let [codec, how] = args else { return 2 };
+    match decoder::try_out(if codec == "h265" { Codec::H265 } else { Codec::H264 }, how) {
+        Ok(version) => {
+            println!("{version}");
+            0
+        }
+        Err(e) => {
+            say!("{e}");
+            1
+        }
+    }
+}
+
+/// Decodes a test picture in a process of its own, so a driver that crashes or hangs takes only
+/// that one with it. The decoder's version, if the picture came out right.
+fn try_out(codec: &str, how: &OsStr) -> Option<String> {
+    let mut child = command(std::env::current_exe().ok()?)
+        .args([CHECK_VIDEO, codec])
+        .arg(how)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .ok()?;
+    let _job = Job::with(&child);
+    let started = Instant::now();
+    let good = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if started.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let mut version = String::new();
+    child.stdout.take()?.read_to_string(&mut version).ok()?;
+    say!("{codec}, {}: {}", how.to_string_lossy(), if good { version.trim() } else { "doesn't work" });
+    good.then(|| version.trim().to_owned())
+}
+
+/// The graphics card first, then the processor.
+fn try_microsofts(codec: &str) -> Option<(String, bool)> {
+    [true, false].into_iter().find_map(|card| Some((try_out(codec, if card { "card" } else { "processor" }.as_ref())?, card)))
+}
+
+/// Decoders that gave up while they showed a picture aren't used again until LumaPort starts anew.
+static MICROSOFT_FAILED: AtomicBool = AtomicBool::new(false);
+static CISCO_FAILED: AtomicBool = AtomicBool::new(false);
+static HEVC_FAILED: AtomicBool = AtomicBool::new(false);
+static REMOVE_CISCO: AtomicBool = AtomicBool::new(false);
+static USES_PLUGIN: AtomicBool = AtomicBool::new(false);
+
+pub fn decoder_failed(h265: bool) {
+    let which = match h265 {
+        true => &HEVC_FAILED,
+        false if MICROSOFT_FAILED.load(Relaxed) => &CISCO_FAILED,
+        false => &MICROSOFT_FAILED,
+    };
+    which.store(true, Relaxed);
+}
+
+pub fn uses_plugin() -> bool {
+    USES_PLUGIN.load(Relaxed)
+}
+
+/// Which decoders work here. UxPlay must not be running.
+pub fn codecs() -> Codecs {
+    if REMOVE_CISCO.swap(false, Relaxed) {
+        let _ = openh264_dir().map(std::fs::remove_dir_all);
+    }
+    std::thread::scope(|s| {
+        let h264 = s.spawn(|| {
+            let microsoft = if MICROSOFT_FAILED.load(Relaxed) { None } else { try_microsofts("h264") };
+            // Cisco's isn't even looked at while Microsoft's works.
+            let cisco = if microsoft.is_some() || CISCO_FAILED.load(Relaxed) { None } else { openh264() };
+            (microsoft, cisco)
+        });
+        let hevc = s.spawn(|| if HEVC_FAILED.load(Relaxed) { None } else { try_microsofts("h265") });
+        let plugin = put_plugin() && has_element("lumaporth264dec") == Some(true);
+        let (microsoft, cisco) = h264.join().unwrap_or_default();
+        let file = system32("msmpeg2vdec.dll");
+        let codecs = Codecs { microsoft, microsoft_file: decoder::file_version(&file.as_os_str().into()), cisco, hevc: hevc.join().unwrap_or_default(), plugin };
+        USES_PLUGIN.store(codecs.h264() != H264::UxPlays, Relaxed);
+        codecs
+    })
+}
+
+/// Puts LumaPort's plugin beside the others of UxPlay's GStreamer. False if there is no UxPlay, or
+/// its folder can't be written.
+fn put_plugin() -> bool {
+    let Some(dir) = uxplay("uxplay").and_then(|p| Some(p.parent()?.parent()?.join("lib").join("gstreamer-1.0"))) else { return false };
+    let plugin: &[u8] = include_bytes!(env!("LUMAPORT_VIDEO"));
+    let file = dir.join("libgstlumaport.dll");
+    std::fs::read(&file).is_ok_and(|old| old == plugin) || std::fs::write(&file, plugin).is_ok()
+}
+
+fn openh264_dir() -> anyhow::Result<PathBuf> {
+    Ok(programs()?.join("openh264"))
+}
+
+/// Cisco's library files that are here, the newest first.
+fn openh264_files() -> Vec<(String, PathBuf)> {
+    let files = openh264_dir().ok().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    let mut files: Vec<_> = files.filter_map(|f| Some((parts::openh264_version(f.file_name().to_str()?)?.to_owned(), f.path()))).collect();
+    files.sort_by(|a, b| if parts::newer(&b.0, &a.0) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
+    files
+}
+
+/// The newest one that works; the older ones it replaced go.
+fn openh264() -> Option<(String, PathBuf)> {
+    let files = openh264_files();
+    let used = files.iter().position(|(_, file)| try_out("h264", file.as_os_str()).is_some())?;
+    for (_, file) in &files[used + 1..] {
+        let _ = std::fs::remove_file(file);
+    }
+    files.into_iter().nth(used)
+}
+
+/// Takes effect when UxPlay starts the next time.
+pub fn remove_openh264() {
+    REMOVE_CISCO.store(true, Relaxed);
+}
+
+/// The newest stable OpenH264 that Cisco offers. A version counts once its file is there.
+fn newest_openh264() -> Result<String, String> {
+    let version = newest(parts::OPENH264)?.trim_start_matches('v').to_owned();
+    text(&[&parts::openh264_sum_url(&version)]).map(|_| version)
+}
+
+/// Gets a version of OpenH264; "" stands for the newest.
+pub fn get_openh264(version: &str) -> Result<(), String> {
+    if version.is_empty() {
+        return parts::newest_or(newest_openh264(), parts::OPENH264_TESTED, fetch_openh264);
+    }
+    fetch_openh264(version)
+}
+
+/// Downloads OpenH264 from Cisco, compares it with the checksum Cisco publishes and tries it out.
+fn fetch_openh264(version: &str) -> Result<(), String> {
+    let sum = match version == parts::OPENH264_TESTED {
+        true => parts::OPENH264_SHA256.to_owned(),
+        false => parts::openh264_checksum(&text(&[&parts::openh264_sum_url(version)])?, version).ok_or("Cisco has no checksum for it")?,
+    };
+    let dir = openh264_dir().map_err(|e| format!("{e:#}"))?;
+    let (packed, new) = (dir.join("download.bz2"), dir.join("download.dll"));
+    let get = || {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let status = curl().args(["--max-filesize", "20000000", "--output"]).arg(&packed).arg(parts::openh264_url(version)).status().map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("the download from Cisco failed; is the PC online?".into());
+        }
+        let mut library = vec![];
+        let file = std::fs::File::open(&packed).map_err(|e| e.to_string())?;
+        // The real one has about 1 MB.
+        bzip2_rs::DecoderReader::new(file).take(50_000_000).read_to_end(&mut library).map_err(|_| "the download from Cisco was damaged; please try again")?;
+        if sha256(&library).as_deref() != Some(&sum) {
+            return Err("the downloaded file isn't the one from Cisco, so it was deleted".into());
+        }
+        std::fs::write(&new, &library).map_err(|e| e.to_string())?;
+        try_out("h264", new.as_os_str()).ok_or("OpenH264 doesn't work on this PC")?;
+        std::fs::rename(&new, dir.join(parts::openh264_file(version))).map_err(|e| e.to_string())
+    };
+    let done = get();
+    let _ = std::fs::remove_file(&packed);
+    let _ = std::fs::remove_file(&new);
+    done
+}
+
+// ------------------------------------------------------------ UxPlay's package
+
 pub fn can_install() -> bool {
     cfg!(target_arch = "x86_64") && system32("curl.exe").is_file() && system32("tar.exe").is_file()
 }
 
-/// The first installation: the package LumaPort was made for. Only called after a yes.
+/// The first installation: the newest stable package. Only called after a yes.
 pub fn install() -> Result<(), String> {
     if uxplay("uxplay").is_some() {
         return Ok(());
     }
-    fetch(parts::TESTED, parts::SHA256)?;
+    with_decoder(true, || parts::newest_or(newest(parts::SOURCE), parts::TESTED, fetch_package))?;
     if finish_update() { Ok(()) } else { Err("the folder for UxPlay couldn't be written".into()) }
 }
 
 /// Gets a package ready beside the one in use, which goes on working until `finish_update`.
-pub fn update(tag: &str) -> Result<(), String> {
+/// `decoder`: also Cisco's decoder, if it is needed.
+pub fn update(tag: &str, decoder: bool) -> Result<(), String> {
+    with_decoder(decoder, || fetch_package(tag))
+}
+
+/// Beside UxPlay's download: looks whether Windows has an H.264 decoder that works, and gets
+/// Cisco's only if it doesn't. If that fails, UxPlay uses its own.
+fn with_decoder(wanted: bool, get: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    std::thread::scope(|s| {
+        let decoder = s.spawn(move || if wanted && openh264_files().is_empty() && try_microsofts("h264").is_none() { get_openh264("") } else { Ok(()) });
+        let done = get();
+        if let Ok(Err(e)) = decoder.join() {
+            say!("OpenH264: {e}");
+        }
+        done
+    })
+}
+
+fn fetch_package(tag: &str) -> Result<(), String> {
     if tag == parts::TESTED {
         return fetch(tag, parts::SHA256);
     }
@@ -122,13 +331,17 @@ pub fn update(tag: &str) -> Result<(), String> {
     fetch(tag, &parts::checksum(&sum).ok_or("the page has no checksum for it")?)
 }
 
+/// The newest stable version on a project's page; GitHub leaves previews out.
+fn newest(source: &str) -> Result<String, String> {
+    let to = text(&["--output", "NUL", "--write-out", "%{redirect_url}", &format!("{source}/releases/latest")])?;
+    parts::tag_in(&to, source).ok_or_else(|| "the answer wasn't the expected one".to_owned())
+}
+
 /// The newest versions, from their pages.
 pub fn latest() -> Result<Latest, String> {
-    let newest = |source: &str| {
-        let to = text(&["--output", "NUL", "--write-out", "%{redirect_url}", &format!("{source}/releases/latest")])?;
-        parts::tag_in(&to, source).ok_or_else(|| "the answer wasn't the expected one".to_owned())
-    };
-    Ok(Latest { uxplay: newest(parts::SOURCE)?, lumaport: newest(parts::LUMAPORT)? })
+    // Cisco is only asked if its decoder is used.
+    let openh264 = if openh264_files().is_empty() { String::new() } else { newest_openh264().unwrap_or_default() };
+    Ok(Latest { uxplay: newest(parts::SOURCE)?, lumaport: newest(parts::LUMAPORT)?, openh264 })
 }
 
 /// Which package is in use, and what is in it.

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::config::{clean_name, Config, Output, Resolution, TextSize};
 use crate::parts;
-use crate::system::Checks;
+use crate::system::{Checks, H264};
 use crate::uxplay::Event;
 
 /// Whether to show Windows' texts. For screenshots of them on Linux: LUMAPORT_AS_WINDOWS.
@@ -67,6 +67,11 @@ pub enum Effect {
     SaveNews,
     /// Get this package of UxPlay.
     Update(String),
+    /// Get this version of Cisco's decoder from Cisco.
+    GetOpenh264(String),
+    RemoveOpenh264,
+    /// A video decoder gave up (true: the one for H.265): go on with the next one.
+    DecoderFailed(bool),
 }
 
 /// What is known about newer versions.
@@ -75,8 +80,10 @@ pub enum Updates {
     Unknown,
     Checking,
     Known(parts::Latest),
-    /// Getting this package.
+    /// Getting this package of UxPlay.
     Loading(String),
+    /// Getting this version of OpenH264; "" is the newest.
+    LoadingOpenh264(String),
 }
 
 /// What a button on the Components page does.
@@ -85,6 +92,8 @@ pub enum PartAction {
     OpenDownload,
     Install,
     Update(String),
+    GetOpenh264(String),
+    RemoveOpenh264,
 }
 
 /// What can be chosen on the Components page.
@@ -195,6 +204,8 @@ pub struct UiState {
     before: Option<Config>,
     /// Settings changed while a device connected: start again once it leaves.
     pub restart_due: bool,
+    /// And then look at the decoders again.
+    recheck: bool,
 }
 
 impl UiState {
@@ -225,6 +236,7 @@ impl UiState {
             notice: String::new(),
             before: None,
             restart_due: false,
+            recheck: false,
         }
     }
 
@@ -264,6 +276,10 @@ impl UiState {
                 self.end_beam("The connection to the device was lost");
                 return self.restart_if_due();
             }
+            Event::DecoderFailed(h265) => {
+                self.end_beam("The video decoder failed. Please connect again: another one is used now.");
+                return vec![Effect::DecoderFailed(h265)];
+            }
             Event::Exited(error, ran) => {
                 self.end_beam("");
                 // Closing the picture's window ends UxPlay; be ready for the next beam.
@@ -277,7 +293,8 @@ impl UiState {
     }
 
     fn restart_if_due(&mut self) -> Vec<Effect> {
-        std::mem::take(&mut self.restart_due).then_some(Effect::Restart).into_iter().collect()
+        let effect = if std::mem::take(&mut self.recheck) { Effect::Check } else { Effect::Restart };
+        std::mem::take(&mut self.restart_due).then_some(effect).into_iter().collect()
     }
 
     fn end_beam(&mut self, notice: &str) {
@@ -484,6 +501,8 @@ impl UiState {
         let c = &self.cfg;
         let ports = if c.fixed_ports { "TCP 7000, 7001, 7100 · UDP 5353, 6000, 6001, 7011" } else { "For a firewall that needs known ports" };
         let resolution_hint = if c.resolution == Resolution::Uhd { "Uses H.265; needs a fast PC" } else { "" };
+        let no_hevc = on_windows() && self.checks.as_ref().is_some_and(|c| !c.codecs.has_h265());
+        let resolution_hint = if no_hevc && !resolution_hint.is_empty() { "Needs Microsoft's HEVC extension; 1080p without it" } else { resolution_hint };
         vec![
             Row { on: c.pin, ..Row::new(RowId::Pin, "quick", "Ask for a PIN") },
             Row { on: c.sound, ..Row::new(RowId::Sound, "quick", "Sound") },
@@ -586,7 +605,7 @@ impl UiState {
             _ => None,
         };
         let part = |label, version: String, from: &str, button| Part { row: Row { hint: from.into(), ..Row::kv(label, version) }, button };
-        let new_lumaport = known.filter(|l| parts::newer_lumaport(&l.lumaport, version));
+        let new_lumaport = known.filter(|l| parts::newer(&l.lumaport, version));
         let mut parts = vec![part(
             "LumaPort",
             match new_lumaport {
@@ -609,7 +628,7 @@ impl UiState {
         }
         let tag = c.and_then(|c| c.package.as_deref());
         let new = known.filter(|l| parts::newer_package(&l.uxplay, tag));
-        let busy = matches!(self.updates, Updates::Loading(_)) || self.receiver == Receiver::Installing;
+        let busy = matches!(self.updates, Updates::Loading(_) | Updates::LoadingOpenh264(_)) || self.receiver == Receiver::Installing;
         let button = match (&installed, new) {
             _ if busy => None,
             (None, _) if self.can_install() => Some(("Download".into(), PartAction::Install)),
@@ -630,16 +649,62 @@ impl UiState {
             _ => state,
         };
         parts.push(part("UxPlay", state, "github.com/mbologna/uxplay-windows", button));
-        for (label, version) in c.map(|c| c.contents.as_slice()).unwrap_or_default() {
-            parts.push(part(label, version.clone(), "Comes with UxPlay and is updated with it", None));
+        // Two in a row, so the page fits small windows.
+        for (label, names) in [("GStreamer, FFmpeg", ["GStreamer", "FFmpeg plugin"]), ("libplist, OpenSSL", ["libplist", "OpenSSL"])] {
+            let versions: Vec<_> = c.iter().flat_map(|c| &c.contents).filter(|(n, _)| names.contains(n)).map(|(n, v)| format!("{n} {v}")).collect();
+            if !versions.is_empty() {
+                parts.push(part(label, versions.join(" · "), "Comes with UxPlay and is updated with it", None));
+            }
+        }
+        if let Some(c) = c {
+            parts.extend(self.decoder_parts(c, known, busy).map(|(label, version, from, button)| part(label, version, from, button)));
         }
         parts.push(part("Being found", "Built into Windows".into(), "LumaPort's own dnssd.dll lets UxPlay use it", None));
         parts
     }
 
+    /// Windows: the video decoders, and which one is in use. Microsoft's get no button: Windows updates them.
+    #[allow(clippy::type_complexity)]
+    fn decoder_parts(&self, c: &Checks, known: Option<&parts::Latest>, busy: bool) -> [(&'static str, String, &'static str, Option<(String, PartAction)>); 3] {
+        let v = &c.codecs;
+        let used = v.h264();
+        let card = |card: bool| if card && !self.cfg.software_decoding { "in use, on the graphics card" } else { "in use" };
+        let microsoft = match (&v.microsoft, &v.microsoft_file) {
+            (Some((version, on_card)), _) if used == H264::Microsofts => format!("{version} · {}", card(*on_card)),
+            (Some((version, _)), _) => format!("{version} · works"),
+            (None, Some(version)) => format!("{version} · doesn't work on this PC"),
+            (None, None) => "Not in this Windows".into(),
+        };
+        let new = |version: &str| known.filter(|l| parts::newer(&l.openh264, version)).map(|l| l.openh264.clone());
+        let (cisco, button) = match &v.cisco {
+            _ if v.microsoft.is_some() => ("Not needed: Microsoft's works".into(), None),
+            Some((version, _)) => match new(version) {
+                Some(new) => (format!("{version} · in use · new: {new}"), Some(("Update".into(), PartAction::GetOpenh264(new)))),
+                None => (format!("{version} · in use"), Some(("Remove".into(), PartAction::RemoveOpenh264))),
+            },
+            None if c.uxplay.is_none() => ("Comes with UxPlay's download".into(), None),
+            None => ("Not downloaded: UxPlay uses its own decoder".into(), Some(("Download".into(), PartAction::GetOpenh264(String::new())))),
+        };
+        let hevc = match &v.hevc {
+            Some((version, on_card)) if self.cfg.resolution == Resolution::Uhd && v.has_h265() => format!("{version} · {}", card(*on_card)),
+            Some((version, _)) => format!("{version} · for 4K"),
+            None => "Not installed: 4K is shown as 1080p".into(),
+        };
+        [
+            ("Microsoft H.264", microsoft, "Part of Windows, updated by Windows Update", None),
+            ("Cisco OpenH264", cisco, "OpenH264 Video Codec provided by Cisco Systems, Inc. · openh264.org", button.filter(|_| !busy)),
+            ("Microsoft H.265", hevc, "HEVC extension from the Microsoft Store, updated there", None),
+        ]
+    }
+
+    /// Windows: no decoder but UxPlay's own, although Cisco's could be downloaded.
+    fn lacks_decoder(&self) -> bool {
+        self.checks.as_ref().is_some_and(|c| on_windows() && c.uxplay.is_some() && c.codecs.plugin && c.codecs.h264() == H264::UxPlays)
+    }
+
     /// Whether the page can look for updates now.
     pub fn can_look(&self) -> bool {
-        !matches!(self.updates, Updates::Checking | Updates::Loading(_))
+        !matches!(self.updates, Updates::Checking | Updates::Loading(_) | Updates::LoadingOpenh264(_))
     }
 
     /// Whether it is time for the daily question.
@@ -649,12 +714,16 @@ impl UiState {
 
     /// Whether the corner says that there is something new.
     pub fn has_update(&self, version: &str) -> bool {
+        if self.lacks_decoder() && !self.news.no_openh264 {
+            return true;
+        }
         let Updates::Known(latest) = &self.updates else { return false };
         let checks = self.checks.as_ref();
         let uxplay = on_windows()
             && checks.is_some_and(|c| c.uxplay.is_some() && parts::newer_package(&latest.uxplay, c.package.as_deref()))
             && latest.uxplay != self.news.skipped;
-        self.cfg.look_daily && (uxplay || parts::newer_lumaport(&latest.lumaport, version))
+        let cisco = checks.and_then(|c| c.codecs.cisco.as_ref()).is_some_and(|(v, _)| parts::newer(&latest.openh264, v));
+        self.cfg.look_daily && (uxplay || cisco || parts::newer(&latest.lumaport, version))
     }
 
     /// What was found on another day still counts.
@@ -667,6 +736,8 @@ impl UiState {
         match &self.updates {
             Updates::Checking => "Looking for updates…".into(),
             Updates::Loading(tag) => format!("Downloading UxPlay {} (about 80 MB). You can go on using LumaPort.", parts::describe(tag)),
+            Updates::LoadingOpenh264(version) if version.is_empty() => "Downloading the newest OpenH264 from Cisco…".into(),
+            Updates::LoadingOpenh264(version) => format!("Downloading OpenH264 {version} from Cisco…"),
             _ => self.part_note.clone(),
         }
     }
@@ -702,6 +773,17 @@ impl UiState {
                     }
                     return vec![Effect::Update(tag)];
                 }
+                Some((_, PartAction::GetOpenh264(version))) => {
+                    self.updates = Updates::LoadingOpenh264(version.clone());
+                    self.part_note.clear();
+                    self.news.no_openh264 = false;
+                    return vec![Effect::SaveNews, Effect::GetOpenh264(version)];
+                }
+                Some((_, PartAction::RemoveOpenh264)) => {
+                    self.part_note = "OpenH264 was removed.".into();
+                    self.news.no_openh264 = true;
+                    return vec![Effect::SaveNews, Effect::RemoveOpenh264];
+                }
                 None => {}
             },
         }
@@ -719,7 +801,7 @@ impl UiState {
     }
 
     fn keep(&mut self, latest: &parts::Latest, now: u64) {
-        self.news = parts::News { asked: now, lumaport: latest.lumaport.clone(), uxplay: latest.uxplay.clone(), skipped: std::mem::take(&mut self.news.skipped) };
+        self.news = parts::News { asked: now, lumaport: latest.lumaport.clone(), uxplay: latest.uxplay.clone(), openh264: latest.openh264.clone(), ..std::mem::take(&mut self.news) };
     }
 
     pub fn looked(&mut self, result: Result<parts::Latest, String>, version: &str, now: u64) -> Vec<Effect> {
@@ -729,7 +811,9 @@ impl UiState {
                 self.keep(&latest, now);
                 effects.push(Effect::SaveNews);
                 let tag = self.checks.as_ref().and_then(|c| c.package.as_deref());
-                let new = parts::newer_package(&latest.uxplay, tag) || parts::newer_lumaport(&latest.lumaport, version);
+                let new = parts::newer_package(&latest.uxplay, tag)
+                    || parts::newer(&latest.lumaport, version)
+                    || self.checks.as_ref().and_then(|c| c.codecs.cisco.as_ref()).is_some_and(|(v, _)| parts::newer(&latest.openh264, v));
                 self.part_note = if new { "" } else { "Everything is up to date." }.into();
                 self.updates = Updates::Known(latest);
             }
@@ -744,12 +828,20 @@ impl UiState {
 
     /// The new package is ready; it is used from UxPlay's next start on. A running beam isn't ended.
     pub fn updated(&mut self, result: Result<(), String>) -> Vec<Effect> {
+        let decoder = matches!(self.updates, Updates::LoadingOpenh264(_));
         self.updates = self.news.latest().map_or(Updates::Unknown, Updates::Known);
         self.target = 0;
         let beaming = matches!(self.screen, Screen::Connecting | Screen::Beaming);
         match result {
-            Err(e) => self.part_note = format!("Not updated, the old version stays: {e}"),
-            Ok(()) if beaming => self.restart_due = true,
+            Err(e) => self.part_note = format!("{}: {e}", if decoder { "Not downloaded" } else { "Not updated, the old version stays" }),
+            Ok(()) if beaming => {
+                self.restart_due = true;
+                self.recheck |= decoder;
+            }
+            Ok(()) if decoder => {
+                self.part_note = "OpenH264 is ready.".into();
+                return vec![Effect::Check];
+            }
             Ok(()) => {
                 self.part_note = "The new UxPlay is ready and starts now.".into();
                 return vec![Effect::Restart];
@@ -906,7 +998,8 @@ fn legal_rows(windows: bool) -> Vec<Row> {
         vec![
             Row::kv("UxPlay", "Receives. GPL 3 or later; parts LGPL 2.1 or later, MIT. Windows build by a third party: github.com/mbologna/uxplay-windows"),
             Row::kv("GStreamer", "Plays. LGPL 2 or later; some plugins GPL 2 or later, MIT, MPL 1.1."),
-            Row::kv("FFmpeg", "Decodes. GPL 3 or later."),
+            Row::kv("FFmpeg", "Decodes sound. GPL 3 or later."),
+            Row::kv("H.264 video", "Windows' own decoder. Only if it doesn't work: OpenH264 (BSD 2-Clause), downloaded from Cisco. OpenH264 Video Codec provided by Cisco Systems, Inc."),
             Row::kv("Libraries", "libplist: LGPL 2.1 or later. OpenSSL: Apache 2.0. Others under their own licenses."),
         ]
     } else {
@@ -1099,7 +1192,7 @@ mod tests {
         s.show_components(true);
         s.looked(Err("no answer".into()), v, 5);
         assert!(s.part_status().contains("no answer"));
-        s.looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), v, 5);
+        s.looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into(), openh264: String::new() }), v, 5);
         s.checks = Some(Checks { uxplay: Some("1.73.7".into()), package: Some(parts::TESTED.into()), ..Checks::default() });
         // With a device connected, the new UxPlay waits until it leaves.
         s.event(Event::Connecting("iPhone".into()));
@@ -1115,6 +1208,59 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_decoder_ends_the_beam_and_the_next_one_is_used() {
+        let mut s = ready();
+        s.event(Event::Connecting("iPhone".into()));
+        s.event(Event::Picture);
+        assert_eq!(s.event(Event::DecoderFailed(false)), [Effect::DecoderFailed(false)]);
+        assert!(s.screen == Screen::Ready && !s.notice.is_empty());
+    }
+
+    #[test]
+    fn each_system_has_its_own_components() {
+        let mut s = ready();
+        s.checks = Some(Checks { uxplay: Some("1.73.7".into()), ..Checks::default() });
+        let parts = s.parts("2026.1.1.1.1");
+        let all = parts.iter().map(|p| format!("{} {} {}", p.row.label, p.row.value, p.row.hint)).collect::<String>();
+        let windows = ["Microsoft", "Cisco", "Windows", "uxplay-windows"].map(|w| all.contains(w));
+        assert_eq!(windows, [cfg!(windows); 4], "{all}");
+        assert_eq!(all.contains("Linux"), cfg!(target_os = "linux"));
+    }
+
+    /// Microsoft's decoder never gets a button; Cisco's only where it is needed.
+    #[test]
+    fn the_components_name_the_decoder_in_use() {
+        use crate::system::Codecs;
+        let mut s = ready();
+        let cisco = || Some(("2.7.0".to_owned(), "x.dll".into()));
+        let look = |s: &mut UiState, codecs: Codecs, new: &str| {
+            let latest = parts::Latest { uxplay: String::new(), lumaport: String::new(), openh264: new.into() };
+            let c = Checks { uxplay: Some("1.73.7".into()), codecs, ..Checks::default() };
+            s.decoder_parts(&c, Some(&latest), false).map(|(_, text, _, button)| (text, button.map(|b| b.1)))
+        };
+        let both = Codecs { microsoft: Some(("10.0".into(), true)), cisco: cisco(), plugin: true, ..Codecs::default() };
+        assert_eq!(both.h264(), H264::Microsofts);
+        assert_eq!(both.environment(false), [("LUMAPORT_H264", "card".into())]);
+        assert_eq!(both.environment(true), [("LUMAPORT_H264", "processor".into())]);
+        let [ms, c, hevc] = look(&mut s, both, "2.8.0");
+        assert_eq!((ms.0.as_str(), ms.1), ("10.0 · in use, on the graphics card", None));
+        assert!(c.0.starts_with("Not needed") && c.1.is_none() && hevc.1.is_none());
+
+        let only = Codecs { cisco: cisco(), plugin: true, ..Codecs::default() };
+        assert_eq!((only.h264(), only.environment(false)), (H264::Ciscos, vec![("LUMAPORT_H264", "x.dll".into())]));
+        let [ms, c, _] = look(&mut s, only.clone(), "2.8.0");
+        assert_eq!(ms, ("Not in this Windows".into(), None));
+        assert_eq!(c, ("2.7.0 · in use · new: 2.8.0".into(), Some(PartAction::GetOpenh264("2.8.0".into()))));
+        assert_eq!(look(&mut s, only.clone(), "2.7.0")[1].1, Some(PartAction::RemoveOpenh264));
+
+        let neither = Codecs { plugin: true, hevc: Some(("2.0".into(), true)), ..Codecs::default() };
+        assert!(neither.h264() == H264::UxPlays && !neither.has_h265() && neither.environment(false).is_empty());
+        assert_eq!(look(&mut s, neither, "")[1].1, Some(PartAction::GetOpenh264(String::new())));
+        // Without the plugin, UxPlay can't use any of them.
+        assert_eq!(Codecs { plugin: false, ..only }.h264(), H264::UxPlays);
+    }
+
+    #[test]
     fn the_daily_question_is_quiet_and_can_be_turned_off() {
         let (v, day) = ("2026.1.1.1.1", 24 * 60 * 60);
         let mut s = ready();
@@ -1122,7 +1268,7 @@ mod tests {
         // Offline: no message, and it stays due.
         assert!(s.looked_daily(Err("offline".into()), 20_000 * day).is_empty());
         assert!(s.look_due(20_000 * day) && s.part_status().is_empty() && !s.has_update(v));
-        let new = parts::Latest { uxplay: String::new(), lumaport: "v2026.2.1.1.1".into() };
+        let new = parts::Latest { uxplay: String::new(), lumaport: "v2026.2.1.1.1".into(), openh264: String::new() };
         assert_eq!(s.looked_daily(Ok(new), 20_000 * day), [Effect::SaveNews]);
         assert!(s.has_update(v) && !s.has_update("2026.2.1.1.1") && s.notice.is_empty() && !s.components);
         assert!(!s.look_due(20_000 * day + 3600) && s.look_due(20_001 * day));

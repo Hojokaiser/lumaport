@@ -106,7 +106,10 @@ mod windows_setup {
         // dir is ...\Programs\LumaPort; what LumaPort downloaded is in ...\LumaPort.
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             if let Ok(entries) = std::fs::read_dir(PathBuf::from(local).join("LumaPort")) {
-                for e in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("uxplay")) {
+                for e in entries.flatten().filter(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    name.starts_with("uxplay") || name == "openh264"
+                }) {
                     let _ = std::fs::remove_dir_all(e.path());
                 }
             }

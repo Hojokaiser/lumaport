@@ -1,8 +1,10 @@
 //! What receiving needs from this PC: UxPlay, the network, Avahi (on Windows built in) and a decoder.
 
+use std::ffi::OsString;
 use std::net::{Ipv4Addr, UdpSocket};
 #[cfg(unix)]
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 
 use crate::uxplay;
@@ -16,6 +18,7 @@ pub struct Checks {
     /// `None`: can't tell (yet, or GStreamer's tools aren't installed).
     pub video: Option<bool>,
     pub sound: Option<bool>,
+    pub codecs: Codecs,
     /// "Wi-Fi" or "LAN", and the address.
     pub link: Option<(String, Ipv4Addr)>,
     /// Whether the Install button can work here (Debian, Ubuntu, Fedora and relatives).
@@ -27,15 +30,76 @@ pub struct Checks {
     pub contents: Vec<(&'static str, String)>,
 }
 
+/// Windows: the video decoders, each with its version if it passed its test.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Codecs {
+    /// Microsoft's H.264 decoder, and whether it works on the graphics card.
+    pub microsoft: Option<(String, bool)>,
+    /// Its version, also if it doesn't work.
+    pub microsoft_file: Option<String>,
+    /// Cisco's, if it was downloaded.
+    pub cisco: Option<(String, PathBuf)>,
+    /// Microsoft's HEVC extension.
+    pub hevc: Option<(String, bool)>,
+    /// UxPlay can use them, through LumaPort's plugin.
+    pub plugin: bool,
+}
+
+/// Whose H.264 decoder is used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum H264 {
+    Microsofts,
+    Ciscos,
+    /// Whatever UxPlay finds: always so on Linux.
+    UxPlays,
+}
+
+impl Codecs {
+    pub fn h264(&self) -> H264 {
+        match self {
+            Codecs { plugin: false, .. } => H264::UxPlays,
+            Codecs { microsoft: Some(_), .. } => H264::Microsofts,
+            Codecs { cisco: Some(_), .. } => H264::Ciscos,
+            _ => H264::UxPlays,
+        }
+    }
+
+    pub fn has_h265(&self) -> bool {
+        self.hevc.is_some() && self.h264() != H264::UxPlays
+    }
+
+    /// Tells LumaPort's plugin which ones to use (packaging/windows/video).
+    pub fn environment(&self, processor_only: bool) -> Vec<(&'static str, OsString)> {
+        let how = |card: bool| if card && !processor_only { "card" } else { "processor" }.into();
+        let h264 = match (self.h264(), &self.microsoft, &self.cisco) {
+            (H264::Microsofts, Some((_, card)), _) => how(*card),
+            (H264::Ciscos, _, Some((_, file))) => file.clone().into(),
+            _ => return vec![],
+        };
+        let h265 = self.hevc.as_ref().map(|(_, card)| ("LUMAPORT_H265", how(*card)));
+        [("LUMAPORT_H264", h264)].into_iter().chain(h265).collect()
+    }
+}
+
 /// Whether video and sound can be decoded. Slow the first time on an old PC (GStreamer looks through
 /// all its plugins), so it's asked apart from the rest.
 pub fn decoders() -> (Option<bool>, Option<bool>) {
+    #[cfg(windows)]
+    if crate::windows::uses_plugin() {
+        return (Some(true), has_element("avdec_aac"));
+    }
     (has_element("avdec_h264"), has_element("avdec_aac"))
 }
 
 /// Everything but `video` and `sound`, which `decoders` finds out.
 pub fn check() -> Checks {
-    let program = uxplay::Program::find();
+    #[cfg(windows)]
+    let (program, codecs) = std::thread::scope(|s| {
+        let codecs = s.spawn(crate::windows::codecs);
+        (uxplay::Program::find(), codecs.join().unwrap_or_default())
+    });
+    #[cfg(unix)]
+    let (program, codecs) = (uxplay::Program::find(), Codecs::default());
     let (package, contents) = package();
     Checks {
         package,
@@ -44,6 +108,7 @@ pub fn check() -> Checks {
         can_install: program.is_none() && can_install(),
         uxplay: program.as_ref().map(|p| p.version().to_owned()),
         program,
+        codecs,
         avahi: can_be_found(),
         video: None,
         sound: None,
@@ -57,13 +122,21 @@ use crate::windows::{can_be_found, can_install};
 #[cfg(windows)]
 pub use crate::windows::install as install_uxplay;
 #[cfg(windows)]
-pub use crate::windows::{finish_update, latest, package, update};
+pub use crate::windows::{decoder_failed, finish_update, get_openh264, latest, package, remove_openh264, update};
 
 /// On Linux the system updates UxPlay, so the window offers none of these there.
 #[cfg(unix)]
 pub fn package() -> (Option<String>, Vec<(&'static str, String)>) {
     Default::default()
 }
+#[cfg(unix)]
+pub fn get_openh264(_version: &str) -> Result<(), String> {
+    Err("only for Windows".into())
+}
+#[cfg(unix)]
+pub fn remove_openh264() {}
+#[cfg(unix)]
+pub fn decoder_failed(_h265: bool) {}
 #[cfg(unix)]
 pub fn finish_update() -> bool {
     false
@@ -87,7 +160,7 @@ pub fn latest() -> Result<crate::parts::Latest, String> {
         return Err("the page didn't answer; is the PC online?".into());
     }
     let lumaport = tag_in(&to, LUMAPORT).ok_or("the answer wasn't the expected one")?;
-    Ok(Latest { uxplay: String::new(), lumaport })
+    Ok(Latest { uxplay: String::new(), lumaport, openh264: String::new() })
 }
 /// The address in the "Location:" line that wget prints.
 #[cfg(unix)]
@@ -95,7 +168,7 @@ fn location(answer: &str) -> Option<String> {
     answer.lines().find_map(|l| l.trim().strip_prefix("Location: ")?.split_whitespace().next().map(str::to_owned))
 }
 #[cfg(unix)]
-pub fn update(_tag: &str) -> Result<(), String> {
+pub fn update(_tag: &str, _decoder: bool) -> Result<(), String> {
     Err("your system updates UxPlay".into())
 }
 
@@ -109,7 +182,7 @@ fn can_install() -> bool {
     installer().is_some() && uxplay::on_path("pkexec").is_some()
 }
 
-fn has_element(name: &str) -> Option<bool> {
+pub fn has_element(name: &str) -> Option<bool> {
     let tool = uxplay::on_path("gst-inspect-1.0")?;
     let status = uxplay::host(tool).args(["--exists", name]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     Some(status.ok()?.success())

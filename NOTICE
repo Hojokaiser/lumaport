@@ -15,8 +15,8 @@ You are responsible for what you show and for the laws where you are.
 Parts by others keep their own names and licences, and the terms below do not
 apply to them: Slint (used under GPL version 3), the Inter font (SIL Open Font
 License) and the Rust packages listed in packaging/windows/THIRD-PARTY.txt.
-UxPlay, GStreamer and FFmpeg are separate programs by others. They are not part
-of LumaPort's packages.
+UxPlay, GStreamer, FFmpeg and Cisco's OpenH264 are separate programs by others.
+They are not part of LumaPort's packages.
 
 ADDITIONAL TERMS UNDER SECTION 7 OF THE GNU GENERAL PUBLIC LICENSE, VERSION 3
 

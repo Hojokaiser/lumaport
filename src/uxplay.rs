@@ -5,6 +5,7 @@
 //! They are the ones of UxPlay 1.46 to 1.73; an unknown line is ignored.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::{BufReader, Read};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::config::{Config, Output, Resolution};
+use crate::system::{Codecs, H264};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -37,6 +39,8 @@ pub enum Event {
     Disconnected,
     /// The connection was lost.
     Lost,
+    /// Windows: LumaPort's decoder inside UxPlay gave up; true if it was the one for H.265.
+    DecoderFailed(bool),
     /// UxPlay ended, with its last error and how long it ran.
     Exited(Option<String>, Duration),
 }
@@ -76,6 +80,9 @@ impl Parser {
             .or_else(|| number_after(line, "Removing connection for socket "));
         if let Some(socket) = closed {
             return (self.sockets.remove(&socket) && self.sockets.is_empty()).then_some(Event::Disconnected);
+        }
+        if let Some(codec) = line.strip_prefix("LumaPort: the H.26") {
+            return Some(Event::DecoderFailed(codec.starts_with('5')));
         }
         if line.starts_with("*** CLIENT MUST NOW ENTER PIN") {
             return Some(Event::PinWanted);
@@ -181,7 +188,7 @@ fn name_option(name: &str) -> String {
 }
 
 /// UxPlay's options for these settings. `dir` holds LumaPort's own files.
-pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, uxplay: &Program) -> Vec<String> {
+pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, uxplay: &Program, codecs: &Codecs) -> Vec<String> {
     // Windows: UxPlay starts in that folder, so a user name with "ü" isn't in the options.
     let file = |name: &str| if cfg!(windows) { name.to_owned() } else { dir.join(name).to_string_lossy().into_owned() };
     let mut args = vec![];
@@ -199,7 +206,8 @@ pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, uxplay: &Program) 
     }
     let size = match cfg.resolution {
         Resolution::Hd => "1280x720",
-        Resolution::Uhd if uxplay.knows("-h265") => {
+        // Windows: devices are offered H.265 only if Microsoft's extension for it is there.
+        Resolution::Uhd if uxplay.knows("-h265") && (!cfg!(windows) || codecs.has_h265()) => {
             add(&["-h265"]);
             "3840x2160"
         }
@@ -219,7 +227,10 @@ pub fn arguments(cfg: &Config, pin: Option<&str>, dir: &Path, uxplay: &Program) 
     if cfg.fixed_ports {
         add(&["-p"]);
     }
-    if cfg.software_decoding {
+    if codecs.h264() != H264::UxPlays {
+        // For H.265, UxPlay takes the element with that number in its name.
+        add(&["-vd", "lumaporth264dec"]);
+    } else if cfg.software_decoding {
         add(&["-avdec"]);
     }
     let (standard, other) = if cfg!(windows) { ("d3d11videosink", "d3d12videosink") } else { ("xvimagesink", "glimagesink") };
@@ -253,7 +264,7 @@ pub struct Running {
 
 impl Running {
     /// Call from a thread that lives as long as the app: UxPlay ends with that thread.
-    pub fn start(uxplay: &Program, args: &[String], dir: &Path, events: impl Fn(Event) + Send + 'static) -> Result<Running> {
+    pub fn start(uxplay: &Program, args: &[String], dir: &Path, codecs: Vec<(&'static str, OsString)>, events: impl Fn(Event) + Send + 'static) -> Result<Running> {
         // Written to a pipe, UxPlay's lines would arrive in blocks; stdbuf makes them come singly.
         // On Windows (where there is no stdbuf) UxPlay sees to that itself.
         let mut cmd = match &uxplay.stdbuf {
@@ -264,7 +275,7 @@ impl Running {
             }
             None => host(&uxplay.path),
         };
-        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args).envs(codecs).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if cfg!(windows) {
             cmd.current_dir(dir);
         }
@@ -412,7 +423,7 @@ mod tests {
     #[cfg(unix)]
     fn options_match_the_settings() {
         let cfg = Config { name: "Den".into(), sound: false, ..Config::default() };
-        let args = arguments(&cfg, Some("4321"), Path::new("/x"), &Program::default()).join(" ");
+        let args = arguments(&cfg, Some("4321"), Path::new("/x"), &Program::default(), &Codecs::default()).join(" ");
         assert_eq!(
             args,
             "-rc /x/uxplayrc -n Den -nh -key /x/key.pem -s 1920x1080@60 -fps 60 -pin 4321 -reg /x/devices -as 0 -vs xvimagesink"
@@ -427,7 +438,11 @@ mod tests {
         let old = with("UxPlay 1.46: An open-source AirPlay mirroring server based on RPiPlay\nUsage: uxplay [-n name]\n-nh       Do not add\n-p n      Use\n");
         assert_eq!(old.version(), "1.46");
         let cfg = Config { name: "Den".into(), resolution: Resolution::Uhd, in_step: false, picture_fullscreen: true, ..Config::default() };
-        assert_eq!(arguments(&cfg, None, Path::new("/x"), &old).join(" "), "-n Den -nh -s 1920x1080@60 -fps 60 -vs xvimagesink");
+        let decoder = Codecs { microsoft: Some(("1".into(), true)), plugin: true, ..Codecs::default() };
+        let args = arguments(&cfg, None, Path::new("/x"), &old, &decoder).join(" ");
+        assert!(args.contains("-vd lumaporth264dec") && !args.contains("-avdec"));
+        assert_eq!(Parser::default().line("LumaPort: the H.265 decoder failed: x"), Some(Event::DecoderFailed(true)));
+        assert_eq!(arguments(&cfg, None, Path::new("/x"), &old, &Codecs::default()).join(" "), "-n Den -nh -s 1920x1080@60 -fps 60 -vs xvimagesink");
         let newer = with("UxPlay 1.68.2: x\n-pin[xxxx]Use a 4-digit pin code\n-key [fn] Store\n-vsync no Switch off\n");
         assert!(["-pin", "-key", "-vsync"].iter().all(|o| newer.knows(o)) && !["-rc", "-h265", "-p", "-v"].iter().any(|o| newer.knows(o)));
         assert!(with("").knows("-key"), "without a help it is taken for a new one");

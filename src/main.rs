@@ -110,7 +110,20 @@ impl Controller {
                         say!("couldn't keep the versions found: {e:#}");
                     }
                 }
-                Effect::Update(tag) => self.update(tag),
+                Effect::Update(tag) => {
+                    // Not again if somebody removed it.
+                    let decoder = !self.state.borrow().news.no_openh264;
+                    self.update(Box::new(move || system::update(&tag, decoder)));
+                }
+                Effect::GetOpenh264(version) => self.update(Box::new(move || system::get_openh264(&version))),
+                Effect::RemoveOpenh264 => {
+                    system::remove_openh264();
+                    self.restart(true);
+                }
+                Effect::DecoderFailed(h265) => {
+                    system::decoder_failed(h265);
+                    self.restart(true);
+                }
                 Effect::OpenDownload => browse(|c| &c.download),
             }
         }
@@ -210,9 +223,9 @@ impl Controller {
         }
     }
 
-    fn update(&self, tag: String) {
+    fn update(&self, get: Box<dyn FnOnce() -> Result<(), String> + Send>) {
         std::thread::spawn(move || {
-            let result = system::update(&tag);
+            let result = get();
             on_ui(move |c| c.apply(|s| s.updated(result)));
         });
     }
@@ -226,6 +239,7 @@ impl Controller {
             drop(s);
             return self.look_at_decoders();
         };
+        let codecs = checks.codecs.clone();
         let problem = if cfg!(windows) && !checks.avahi {
             Some("LumaPort's dnssd.dll couldn't be written beside UxPlay, so devices wouldn't find this PC.".to_owned())
         } else if s.cfg.pin && !program.knows("-pin") {
@@ -243,7 +257,8 @@ impl Controller {
         if let Err(e) = uxplay::write_options(&s.cfg, &self.dir) {
             say!("couldn't write UxPlay's options file: {e}");
         }
-        let args = uxplay::arguments(&s.cfg, s.pin.as_deref(), &self.dir, &program);
+        let args = uxplay::arguments(&s.cfg, s.pin.as_deref(), &self.dir, &program, &codecs);
+        let codecs = codecs.environment(s.cfg.software_decoding);
         let run = self.run.get();
         let events = move |event: Event| {
             on_ui(move |c| {
@@ -259,7 +274,7 @@ impl Controller {
                 }
             })
         };
-        match Running::start(&program, &args, &self.dir, events) {
+        match Running::start(&program, &args, &self.dir, codecs, events) {
             Ok(running) => *self.running.borrow_mut() = Some(running),
             Err(e) => s.receiver = Receiver::Failed(format!("{e:#}")),
         }
@@ -444,6 +459,10 @@ fn wire(window: &AppWindow, controller: &Rc<Controller>) {
 }
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(windows::CHECK_VIDEO) {
+        std::process::exit(windows::check_video(&std::env::args_os().skip(2).collect::<Vec<_>>()));
+    }
     let Some(credit) = credit::credit() else {
         say!("This copy was changed. {} The real app: {}", credit::CHANGED, credit::REAL);
         let window = ChangedCopy::new()?;
@@ -569,6 +588,13 @@ mod tour {
                 can_install: true,
                 program: None,
                 package: Some(parts::TESTED.into()),
+                codecs: system::Codecs {
+                    microsoft: Some(("10.0.26100.1".into(), true)),
+                    microsoft_file: Some("10.0.26100.1".into()),
+                    hevc: Some(("2.4.43.0".into(), true)),
+                    plugin: true,
+                    cisco: None,
+                },
                 contents: vec![("GStreamer", "1.28.10".into()), ("FFmpeg plugin", "1.28.10".into()), ("libplist", "2.7.0".into()), ("OpenSSL", "4.1.1".into())],
             });
             s.receiver = Receiver::Ready;
@@ -606,17 +632,32 @@ mod tour {
             s.receiver = Receiver::Ready;
             s.checks.as_mut().unwrap().uxplay = Some("1.73.7".into());
             s.show_components(true);
-            s.looked(Ok(parts::Latest { uxplay: "v1.1.0+up1.74.0".into(), lumaport: "v2099.1.1.1.1".into() }), VERSION.trim(), 1);
+            s.looked(Ok(parts::Latest { uxplay: "v1.1.0+up1.74.0".into(), lumaport: "v2099.1.1.1.1".into(), openh264: String::new() }), VERSION.trim(), 1);
         }),
         ("13-up-to-date", |c| {
-            c.state.borrow_mut().looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into() }), VERSION.trim(), 1);
+            c.state.borrow_mut().looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into(), openh264: String::new() }), VERSION.trim(), 1);
         }),
         ("14-update-available", |c| {
             let mut s = c.state.borrow_mut();
             s.show_components(false);
-            s.looked_daily(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2099.1.1.1.1".into() }), 1);
+            s.looked_daily(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2099.1.1.1.1".into(), openh264: String::new() }), 1);
         }),
         ("15-update-available-panel", |c| c.apply(|s| s.open_settings())),
+        ("16-ciscos-decoder", |c| {
+            let mut s = c.state.borrow_mut();
+            s.close_settings();
+            let codecs = &mut s.checks.as_mut().unwrap().codecs;
+            (codecs.microsoft, codecs.hevc) = (None, None);
+            codecs.cisco = Some(("2.7.0".into(), "openh264".into()));
+            s.show_components(true);
+            s.looked(Ok(parts::Latest { uxplay: parts::TESTED.into(), lumaport: "v2026.1.1.1.1".into(), openh264: "2.8.0".into() }), VERSION.trim(), 1);
+        }),
+        ("17-no-decoder", |c| {
+            let mut s = c.state.borrow_mut();
+            let codecs = &mut s.checks.as_mut().unwrap().codecs;
+            (codecs.cisco, codecs.microsoft_file) = (None, None);
+        }),
+        ("18-large-text", |c| c.state.borrow_mut().cfg.text_size = TextSize::Large),
     ];
 
     pub fn start(c: Rc<Controller>, dir: PathBuf) {

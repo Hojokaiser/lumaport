@@ -49,10 +49,18 @@ On Windows, LumaPort downloads [this build of UxPlay](https://github.com/mbologn
 GStreamer and FFmpeg inside (GPL 3 or later). About 80 MB. Apple's Bonjour isn't needed: LumaPort brings a small DLL that
 lets UxPlay use the discovery built into Windows 10 and 11.
 
+The picture is decoded on Windows by **Microsoft's own H.264 decoder**, which is part of Windows, on the graphics card if that
+works and otherwise on the processor. LumaPort tries it with a small test picture first. Only if it is missing or fails (some
+Windows N editions), LumaPort offers **OpenH264** instead: downloaded from Cisco itself, compared with Cisco's published checksum, and never
+part of LumaPort's packages. You can remove it again under Components. *OpenH264 Video Codec provided by Cisco Systems, Inc.*
+([license](https://www.openh264.org/BINARY_LICENSE.txt)) 4K needs H.265, for which only Microsoft's HEVC extension from the
+Microsoft Store is used; without it, LumaPort tells your device that it takes H.264 only, and the picture comes in 1080p.
+
 **Components** (bottom left) lists the parts with their versions and where they come from. Once a day, LumaPort asks GitHub for
 newer versions; if there is one, the link says "Update available". No pop-up, and you can turn it off in the settings
-("Tell me about updates"). "Look for updates" asks at once. On Windows, "Update" gets the new UxPlay package straight from its maker, checked against the checksum
-published there. If something goes wrong, the old one stays, and one click brings back the version LumaPort was made for. On Linux, your
+("Tell me about updates"). "Look for updates" asks at once. On Windows, "Download" and "Update" always get the newest stable version straight from its maker, checked against the checksum
+published there. Each time it gets UxPlay, LumaPort also looks whether Windows has a decoder that works, and gets Cisco's if not. If the newest
+version can't be had or doesn't work at the first download, you get the one LumaPort was tested with. Microsoft's decoders have no button: Windows updates them. Each system lists only its own parts. If something goes wrong, the old one stays, and one click brings back the version LumaPort was made for. On Linux, your
 system updates UxPlay.
 
 On Linux, the automatic installation works on Debian, Ubuntu, Fedora and their relatives. Arch, openSUSE and read-only systems
@@ -75,7 +83,7 @@ system. If you see empty boxes instead of letters, install the fonts for your la
 | The name isn't in the list | Same network on both? Open the bar at the top: every line should be ticked. With a firewall, switch on **Fixed ports** and open the ports it lists. |
 | No picture | **Picture window**: OpenGL or Automatic. |
 | The picture stutters on an older PC | **Resolution** 720p and **Frame rate** 30 fps. |
-| Broken or green picture | **Software decoding** on. |
+| Broken or green picture | **Software decoding** on. On Windows, Microsoft's decoder then works without the graphics card. |
 | Black picture in a video app | The video is copy-protected (Netflix and others). That can't be shown. |
 
 Settings, the device key and remembered devices are in `~/.config/lumaport` (Flatpak: `~/.var/app/io.github.hojokaiser.LumaPort/config/lumaport`, Windows: `%LOCALAPPDATA%\LumaPort`).
