@@ -21,7 +21,7 @@ For 64-bit PCs. Download one of these from [Releases](https://github.com/Hojokai
 **Windows 10 and 11: test version.** It has not run on a real Windows PC yet; please report how it goes.
 
 - **`-windows-setup.exe`**: the normal installation, for your user only. Adds LumaPort to the Start menu; remove it in Windows' settings.
-- **`LumaPortPortable_….paf.exe`**: in [PortableApps.com](https://portableapps.com) format. Keeps its settings and UxPlay in its own folder, and installs nothing in Windows itself. Tick UxPlay in its installer to download it right away.
+- **`LumaPortPortable_….paf.exe`**: in [PortableApps.com](https://portableapps.com) format. Keeps its settings and UxPlay in its own folder, and installs nothing in Windows itself. Its installer is the standard one from PortableApps.com; LumaPort offers the UxPlay download when you start it.
 
 The files are not signed, so Windows may warn: **More info › Run anyway**. If the firewall asks about `uxplay.exe`, allow it on private networks.
 

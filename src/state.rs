@@ -1092,16 +1092,6 @@ mod tests {
         assert_eq!(s.focus, Focus::Fix);
     }
 
-    /// The PortableApps.com installer shows the same notice, since it can download UxPlay itself.
-    #[test]
-    fn the_portable_installer_shows_the_same_notice() {
-        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let notice = words(include_str!("../packaging/windows/portable/EULA.txt"));
-        for row in legal_rows(true) {
-            assert!(notice.contains(&words(&format!("{}: {}", row.label, row.value))), "{}", row.label);
-        }
-    }
-
     #[test]
     fn updates_come_only_when_asked_for_and_never_end_a_beam() {
         let v = "2026.1.1.1.1";

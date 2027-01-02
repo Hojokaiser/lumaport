@@ -4,8 +4,8 @@
     tools/make-paf.py <LumaPortPortable> <version> <tools> <out folder>
 
 <tools> holds "installer", the unpacked PortableApps.com Installer (its .paf.exe opens with 7-Zip), and
-"nsis", the /usr of the Linux package of NSIS. The Installer's own script is used unchanged; this only
-writes the PortableApps.comInstallerConfig.nsh that its wizard would write.
+"nsis", the /usr of the Linux package of NSIS. This is their standard installer, without custom code or
+extra pages, and it stays that way: the Installer's own script is used unchanged, and this only writes the PortableApps.comInstallerConfig.nsh that its wizard would write.
 """
 import configparser, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -29,12 +29,10 @@ with tempfile.TemporaryDirectory() as t:
     info, src = app / "App/AppInfo", app / "Other/Source"
     ini, ins = read(info / "appinfo.ini"), read(info / "installer.ini")
     det = ini["Details"]
-    # "_online": their rule for installers that can download something.
-    name = f"{det['AppID']}_{version}_{det['Language']}_online"
+    name = f"{det['AppID']}_{version}_{det['Language']}"
     rust = (Path(__file__).parent.parent / "src/parts.rs").read_text(encoding="utf-8")
-    uxplay = {k: re.search(rf'^pub const {k}: &str = "([^"$]+)";', rust, re.M)[1] for k in ("SOURCE", "TESTED", "SHA256", "FOLDER", "TAG_FILE")}
-    uxplay["URL"] = f"{uxplay['SOURCE']}/releases/download/{uxplay['TESTED'].replace('+', '%2B')}/uxplay-windows.zip"
-    if ins["DirectoriesToPreserve"]["PreserveDirectory1"] != rf"App\LumaPort\{uxplay['FOLDER']}":
+    uxplay = re.search(r'^pub const FOLDER: &str = "([^"]+)";', rust, re.M)[1]
+    if ins["DirectoriesToPreserve"]["PreserveDirectory1"] != rf"App\LumaPort\{uxplay}":
         sys.exit("error: installer.ini and src/parts.rs name different folders for UxPlay")
     config = {
         "PORTABLEAPPNAME": det["Name"], "PORTABLEAPPNAMEDOUBLEDAMPERSANDS": det["Name"].replace("&", "&&"), "APPID": det["AppID"],
@@ -43,9 +41,6 @@ with tempfile.TemporaryDirectory() as t:
         "INSTALLERCOMMENTS": "For additional details, visit PortableApps.com", "INSTALLERADDITIONALTRADEMARKS": "",
         "INSTALLERLANGUAGE": det["Language"], "REMOVEAPPDIRECTORY": "true", "REMOVEOTHERDIRECTORY": "true",
     }
-    config |= {key.upper(): value for key, value in ins["OptionalComponents"].items() if key != "OptionalComponents"}
-    config |= {"LICENSEAGREEMENT": "EULA.txt", "EULAVERSION": ini["License"]["EULAVersion"], "USESCUSTOMCODE": "true"}
-    config |= {f"UXPLAY_{key}": value for key, value in uxplay.items()}
     config |= {key.upper(): value for key, value in ins["DirectoriesToPreserve"].items()}
     shutil.copytree(tool / "App/installer", src, dirs_exist_ok=True)
     for f in (tool / "App/default_bits").glob("PortableApps.comInstallerHeader*.bmp"):
